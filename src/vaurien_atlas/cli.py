@@ -1,4 +1,8 @@
-"""Manual import command."""
+"""Command-line entry point: manual import, model-backed analysis and mapping, local review.
+
+Model calls happen only in analyze-pdf (on a cache miss) and map-topics; every
+other command reads or updates local SQLite only.
+"""
 
 import argparse
 import json
@@ -12,7 +16,56 @@ from uuid import UUID
 from vaurien_atlas.extraction import ExtractionError, extract_pdf
 from vaurien_atlas.ingestion import import_pdf
 from vaurien_atlas.paper import ReadingStatus
+from vaurien_atlas.claude_provider import DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL
 from vaurien_atlas.storage import initialize_database, open_database
+
+PROVIDERS = ("anthropic-api", "openai-api", "chatgpt-plan")
+# Each route has its own model names; the paid OpenAI API has no safe default.
+DEFAULT_MODELS = {"anthropic-api": CLAUDE_DEFAULT_MODEL, "chatgpt-plan": "gpt-6-luna"}
+
+
+def _resolve_model(args) -> str:
+    """Use the explicit --model, or the default for the chosen provider."""
+    model = args.model or DEFAULT_MODELS.get(args.provider)
+    if not model:
+        raise ValueError(f"--model is required for the {args.provider} provider")
+    return model
+
+
+def _make_client(provider: str, model: str):
+    """Construct an external model client; called only when a model call is needed.
+
+    No route falls back to another: a Claude run never uses an OpenAI key and vice versa.
+    """
+    if provider == "anthropic-api":
+        from vaurien_atlas.claude_provider import create_client
+        return create_client()
+    if provider == "chatgpt-plan":
+        from vaurien_atlas.chatgpt_plan import sign_in
+        return sign_in(model)
+    try:
+        from openai import OpenAI
+    except ImportError as exc:
+        raise ValueError("OpenAI SDK not installed; install the analyst extra") from exc
+    return OpenAI(max_retries=0, timeout=120.0)
+
+
+def _max_output_tokens(provider: str, *, mapper: bool) -> int:
+    """Claude counts thinking toward the output limit, so it needs a larger budget."""
+    if provider == "anthropic-api":
+        from vaurien_atlas.claude_provider import ANALYST_MAX_OUTPUT_TOKENS, MAPPER_MAX_OUTPUT_TOKENS
+        return MAPPER_MAX_OUTPUT_TOKENS if mapper else ANALYST_MAX_OUTPUT_TOKENS
+    return 3000 if mapper else 4000
+
+
+def _describe_failure(exc: Exception) -> str:
+    """Show messages only from our controlled error classes, never raw provider errors."""
+    from vaurien_atlas.analyst import AnalysisValidationError
+    from vaurien_atlas.chatgpt_plan import PlanAuthError, PlanResponseError
+    from vaurien_atlas.claude_provider import ClaudeResponseError
+    if isinstance(exc, (AnalysisValidationError, PlanAuthError, PlanResponseError, ClaudeResponseError)):
+        return f"{type(exc).__name__}: {exc}"
+    return type(exc).__name__
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,9 +80,10 @@ def main(argv: list[str] | None = None) -> int:
     analyze = sub.add_parser("analyze-pdf", help="analyze a previously imported PDF using a model")
     analyze.add_argument("pdf", help="path previously registered with import-pdf")
     analyze.add_argument("--db", required=True, help="existing SQLite database path")
-    analyze.add_argument("--model", default="gpt-6-luna", help="model available to your account (default: gpt-6-luna)")
-    analyze.add_argument("--provider", choices=("openai-api", "chatgpt-plan"), default="chatgpt-plan",
-                         help="authentication route (default: chatgpt-plan)")
+    analyze.add_argument("--provider", choices=PROVIDERS, default="anthropic-api",
+                         help="model route (default: anthropic-api)")
+    analyze.add_argument("--model", help=f"model name (default: {CLAUDE_DEFAULT_MODEL} for anthropic-api, "
+                         "gpt-6-luna for chatgpt-plan; required for openai-api)")
     analyze.add_argument("--retry-partial", action="store_true", help="rerun a cached partial analysis")
     pending = sub.add_parser("review-list", help="show pending topic and relationship proposals")
     pending.add_argument("--db", required=True)
@@ -75,14 +129,20 @@ def main(argv: list[str] | None = None) -> int:
     mapping.add_argument("--db", required=True)
     mapping.add_argument("--run", required=True, help="completed analysis run UUID")
     mapping.add_argument("--extractor-version", required=True, help="version used for the analysis source")
-    mapping.add_argument("--model", default="gpt-6-luna")
-    mapping.add_argument("--provider", choices=("openai-api", "chatgpt-plan"), default="chatgpt-plan")
+    mapping.add_argument("--provider", choices=PROVIDERS, default="anthropic-api")
+    mapping.add_argument("--model", help="model name (defaults as for analyze-pdf)")
     mapping.add_argument("--query", action="append", default=[], help="literal candidate search; may be repeated")
     mapping.add_argument("--allow-partial", action="store_true", help="explicitly map only source-matched claims from a partial analysis")
+    stats = sub.add_parser("analysis-stats", help="compare recorded analysis runs (local only, no model call)")
+    stats.add_argument("--db", required=True)
     args = parser.parse_args(argv)
     try:
         with closing(open_database(args.db)) as connection:
             initialize_database(connection)
+            if args.command == "analysis-stats":
+                from vaurien_atlas.metrics import summarize_runs
+                print(json.dumps(summarize_runs(connection), ensure_ascii=False, indent=2))
+                return 0
             if args.command == "evidence-list":
                 from vaurien_atlas.evidence_review import list_evidence
                 print(json.dumps(list_evidence(connection, UUID(args.run), args.extractor_version),
@@ -150,22 +210,16 @@ def main(argv: list[str] | None = None) -> int:
                     for topic in search_topics(connection, query, limit=10):
                         candidates[topic.id] = topic
                 candidates = tuple(candidates.values())
+                model = _resolve_model(args)
                 try:
-                    if args.provider == "chatgpt-plan":
-                        from vaurien_atlas.chatgpt_plan import sign_in
-                        client = sign_in(args.model)
-                    else:
-                        from openai import OpenAI
-                        client = OpenAI(max_retries=0, timeout=120.0)
-                    proposals = propose_topics(client, model=args.model, analysis=analysis, pages=pages, candidates=candidates)
+                    client = _make_client(args.provider, model)
+                    proposals = propose_topics(client, model=model, analysis=analysis, pages=pages, candidates=candidates,
+                                               max_output_tokens=_max_output_tokens(args.provider, mapper=True))
                     stage_proposals(connection, paper_id=UUID(row[0]), proposals=proposals, analysis=analysis,
-                        pages=pages, candidates=candidates, provenance=f"{VERSION}; provider={args.provider}; model={args.model}; analysis={run_id}",
+                        pages=pages, candidates=candidates, provenance=f"{VERSION}; provider={args.provider}; model={model}; analysis={run_id}",
                         analysis_run_id=run_id, extractor_version=args.extractor_version, allow_partial=args.allow_partial)
-                except ImportError:
-                    print("Mapper failed: install the analyst extra.", file=sys.stderr)
-                    return 2
                 except Exception as exc:
-                    print(f"Mapper failed ({type(exc).__name__}); no proposals were staged.", file=sys.stderr)
+                    print(f"Mapper failed ({_describe_failure(exc)}); no proposals were staged.", file=sys.stderr)
                     return 2
                 print(f"Staged {len(proposals['new_topics'])} new topics and {len(proposals['links'])} links for review.")
                 return 0
@@ -186,33 +240,24 @@ def main(argv: list[str] | None = None) -> int:
                 limitations = ["Text-only extraction: formulas, figures and layout may be missing or inaccurate."]
                 if extraction.empty_pages:
                     limitations.append("No extracted text on pages: " + ", ".join(map(str, extraction.empty_pages)))
-                # Construct the external API client only if a cache miss requires it.
-                def client_factory():
-                    # The plan route never falls back to the API key or paid API.
-                    if args.provider == "chatgpt-plan":
-                        from vaurien_atlas.chatgpt_plan import sign_in
-                        return sign_in(args.model)
-                    try:
-                        from openai import OpenAI
-                    except ImportError as exc:
-                        raise ValueError("OpenAI SDK not installed; install the analyst extra") from exc
-                    return OpenAI(max_retries=0, timeout=120.0)
+                model = _resolve_model(args)
                 try:
-                    run_id, result, cached = run_analysis(connection, client_factory, paper_id=UUID(row[1]),
-                        fingerprint=row[0], pages=extraction.pages, extractor_version=extraction.extractor_version,
-                        model=args.model, scope="full_text", extraction_limitations=limitations,
-                        provider=args.provider, retry_partial=args.retry_partial)
+                    # The client factory runs only on a cache miss, so a cache hit needs no credentials.
+                    run_id, result, cached = run_analysis(connection, lambda: _make_client(args.provider, model),
+                        paper_id=UUID(row[1]), fingerprint=row[0], pages=extraction.pages,
+                        extractor_version=extraction.extractor_version, model=model, scope="full_text",
+                        extraction_limitations=limitations, provider=args.provider, retry_partial=args.retry_partial,
+                        max_output_tokens=_max_output_tokens(args.provider, mapper=False))
                 except Exception as exc:
-                    from vaurien_atlas.analyst import AnalysisValidationError
-                    from vaurien_atlas.chatgpt_plan import PlanAuthError, PlanResponseError
-                    # Only display messages from our controlled error classes, never raw provider errors.
-                    if isinstance(exc, (AnalysisValidationError, PlanAuthError, PlanResponseError)):
-                        print(f"Analysis failed ({type(exc).__name__}): {exc}", file=sys.stderr)
-                    else:
-                        print(f"Analysis failed ({type(exc).__name__}); see local run status and check configuration.", file=sys.stderr)
+                    print(f"Analysis failed ({_describe_failure(exc)}); see analysis-stats for the run status.", file=sys.stderr)
                     return 2
+                from vaurien_atlas.metrics import estimate_cost
                 print(f"Run: {run_id} ({'cached' if cached else 'new'})")
                 print(f"Extractor version: {extraction.extractor_version}")
+                usage = result.get("usage") or {}
+                cost = estimate_cost(result.get("served_model") or model, usage)
+                print(f"Tokens: input {usage.get('input_tokens')}, output {usage.get('output_tokens')}; "
+                      f"estimated cost: {'unknown' if cost is None else f'${cost:.6f}'}")
                 if result.get("analysis_status") == "partial":
                     print("Partial analysis: some claims have unverified quotations; review unverified_claims.")
                 print(json.dumps(result, ensure_ascii=False, indent=2))

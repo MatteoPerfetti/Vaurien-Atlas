@@ -29,6 +29,9 @@
 - Separated matched and pending evidence per claim, including older partial runs. Added local commands to inspect, replace or reject citations and preserve review history; all replacement quotes are checked against the selected extracted page.
 - Connected the topic mapper to the ChatGPT plan provider and made `gpt-6-luna` the default for analyst and mapper. The mapper integration is tested with a simulated client, not yet with a live model or unrelated papers.
 - Prepared a second, unrelated real PDF in the isolated test database: 21 pages extracted without a reported reader warning. No model analysis was run for this paper yet.
+- Diagnosed the partial live run locally: of 26 rejected quotations, 13 failed only because of line-end hyphenation in pypdf text, 1 also differed in case, 7 already matched (excluded because another quote of the same claim failed) and 5 were genuine paraphrases.
+- Quote matching now also tolerates line-end hyphenation and still records exact page text (policy `partial_review_v3`). Rechecked without a model call, the existing partial run has 33 source-matched and 6 pending quotations instead of 16 claims pending.
+- Phase 0: added a Claude provider (`anthropic-api`, default `claude-haiku-5-5`, adaptive thinking, `high` effort; server-side refusal fallbacks for Sonnet/Opus, which support them) as the default for analyst and mapper, and an `analysis-stats` command reporting matched/pending quotations, tokens, duration and estimated cost. Covered by simulated tests; no live Claude run yet.
 
 ## Decisions
 
@@ -37,12 +40,24 @@
 - Export to an isolated Obsidian vault first; preserve personal writing and original files.
 - Work one small task at a time; Vaultcraft is not part of the implementation.
 - Topic links should be specific and evidence-backed; unrelated marine biology and engineering papers should remain in separate clusters absent a supported, reviewed connection. Avoid generic links that create misleading clusters.
-- For now, use API calls for paper analysis and topic mapping; use an available Codex/ChatGPT session for daily conversation and literature discovery instead of calling the API from the application for those interactions.
+- The project is also a vehicle for learning to build agentic systems on a real case. Make a step agentic only where exploration and feedback help (analyst, mapper, later a scout); import, fingerprinting, extraction and caching stay deterministic. Agents get validators as tools, may only write proposals, and every turn is traced.
+- Use Claude through the Anthropic API for model calls. Default to `claude-haiku-5-5` to keep cost low (Opus was judged too expensive); compare Sonnet/Opus on the same papers only when the metrics show Haiku falls short. The OpenAI routes remain available but are no longer the default; the ChatGPT plan OAuth route is considered fragile.
+- Write the first agent loop by hand on the Messages API to learn its mechanics, then compare with the SDK Tool Runner and Managed Agents.
+- Use an available chat session (Claude Code or similar) for daily conversation and literature discovery instead of calling the API from the application for those interactions.
 - Consider an automated literature scout with Undermind later if actual costs are acceptable and a supported standalone integration is verified. Chat tool availability alone does not prove standalone access.
+
+## Agentic roadmap
+
+0. Single-call Claude baseline with metrics (implemented; live baseline pending).
+1. Analyst agent: hand-written tool loop with `get_page`, `search_text`, `verify_quote` and `submit_analysis`; submission is rejected until quotations validate. Bounded turns.
+2. Tracing: `agent_runs` / `agent_steps` tables recording each turn, tool call, token count and stop reason.
+3. Mapper agent: tools to search accepted and proposed topics, read a topic and propose a link; read-only database access except staging proposals. Resolves name collisions with proposed topics.
+4. Evaluations: a small reference set; compare phase 0 with the agents on matched quotations, link quality and cost per paper.
+5. Orchestration: coordinate analyst and mapper; later a literature scout using server-side web search and an on-demand learning planner.
 
 ## Next proposed task
 
-- Review the existing partial SWA analysis and perform a small live Luna mapper evaluation across distinct topics. Add secure reusable sign-in and mapper run tracking. Investigate the PDF with skipped content separately.
+- Run the phase 0 baseline live: analyze both test papers with Claude (`analyze-pdf` with the default provider), then record `analysis-stats`. Requires Anthropic Console credits and `ANTHROPIC_API_KEY` or `ant auth login`. Then start phase 1. Investigate the PDF with skipped content separately.
 
 ## Reproduce the privacy check
 

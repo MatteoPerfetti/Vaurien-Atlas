@@ -52,6 +52,18 @@ class AnalysisWorkflowTests(unittest.TestCase):
         self.assertEqual(self.calls, 3)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_runs WHERE status='completed'").fetchone()[0], 3)
 
+    def test_claude_settings_are_part_of_the_cache_key(self):
+        from unittest.mock import patch
+        from vaurien_atlas import claude_provider
+        run_analysis(self.conn, self.factory, **self.kwargs, provider="anthropic-api")
+        _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs, provider="anthropic-api")
+        self.assertTrue(cached)
+        # A different effort level can change the answer, so it must not reuse the cache.
+        with patch.dict(claude_provider.SETTINGS, {"effort": "low"}):
+            _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs, provider="anthropic-api")
+        self.assertFalse(cached)
+        self.assertEqual(self.calls, 2)
+
     def test_failure_recorded_and_never_reused(self):
         # Error messages may contain sensitive details, so only the type is saved.
         def broken():

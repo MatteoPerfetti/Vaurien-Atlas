@@ -8,7 +8,9 @@ from typing import Any
 
 INSTRUCTION_VERSION = "paper_analyst_v2"
 REPAIR_VERSION = "evidence_repair_v1"
-ANALYSIS_POLICY_VERSION = "partial_review_v2"
+# v3: quote matching also tolerates end-of-line hyphenation. Bumping the policy
+# invalidates cached analyses, because the same model output can now validate differently.
+ANALYSIS_POLICY_VERSION = "partial_review_v3"
 SECTIONS = ("research_question", "contributions", "methods", "assumptions_limitations", "findings", "prerequisites")
 
 
@@ -34,11 +36,51 @@ _repair_item = _object({"section": {"type": "string", "enum": list(SECTIONS)},
 REPAIR_SCHEMA = _object({"replacements": {"type": "array", "items": _repair_item}})
 
 
+def _quote_pattern(quote: str) -> str:
+    """Build a regex that tolerates only layout artifacts of PDF text extraction.
+
+    Two differences are accepted, and nothing else:
+    - any run of whitespace in the quote matches any run of whitespace in the page;
+    - a word broken across lines in the page ("equa-\\ntion") matches the whole
+      word in the quote ("equation"), and "well-known" matches "well-\\nknown".
+    Letters, digits, punctuation and case must still be identical. A real
+    hyphenated word split at a line end ("non-\\nlinear") also matches "nonlinear";
+    the stored quote is always the exact page text, so nothing is hidden.
+    """
+    # pypdf joins lines with "\n"; a break may carry spaces or "\r" around it.
+    line_break = r"[ \t]*\r?\n\s*"
+    words = []
+    for word in re.split(r"\s+", quote.strip()):
+        parts = []
+        for index, char in enumerate(word):
+            parts.append(re.escape(char))
+            if index == len(word) - 1:
+                continue
+            if char == "-":
+                # A hyphen the quote kept may be followed by a line break in the page.
+                parts.append(f"(?:{line_break})?")
+            elif char.isalnum() and word[index + 1].isalnum():
+                # A hyphen the quote dropped may sit at a line end inside the word.
+                parts.append(f"(?:-{line_break})?")
+        words.append("".join(parts))
+    return r"\s+".join(words)
+
+
+def _find_on_page(quote: str, source: str) -> str | None:
+    """Return the exact page text matching the quote, or None if absent or ambiguous."""
+    if quote in source:
+        return quote
+    matches = {match.group(0) for match in re.finditer(_quote_pattern(quote), source)}
+    # Two different spans would force a guess about which passage was meant.
+    return matches.pop() if len(matches) == 1 else None
+
+
 def validate_analysis(data: Any, pages: tuple[str, ...], *, _missing: list | None = None) -> dict[str, Any]:
     """Reject malformed results and quotations absent from the stated page.
 
-    Whitespace-only differences are matched on the same page and replaced by
-    the exact source text. This does not prove the quote supports the claim.
+    Whitespace and line-break hyphenation differences are matched on the same
+    page and replaced by the exact source text (see _quote_pattern). This does
+    not prove the quote supports the claim.
     """
     if not isinstance(data, dict) or set(data) != set(SECTIONS) | {"unknowns", "extraction_limitations"}:
         raise AnalysisValidationError("invalid analysis sections")
@@ -70,20 +112,17 @@ def validate_analysis(data: Any, pages: tuple[str, ...], *, _missing: list | Non
                         "evidence_index": evidence_index, "page": page, "claim": claim["text"],
                         "attempted_quote": quote, "repairable": False})
                     continue
-                source = pages[page - 1]
-                if quote not in source:
-                    # Only whitespace may differ: never rewrite words, punctuation or page numbers.
-                    pattern = r"\s+".join(re.escape(part) for part in re.split(r"\s+", quote.strip()))
-                    matches = {match.group(0) for match in re.finditer(pattern, source)}
-                    if len(matches) != 1:
-                        if _missing is None:
-                            raise AnalysisValidationError(f"evidence quote not found on stated page (section={name}, claim={claim_index}, evidence={evidence_index}, page={page})")
-                        # Collect internally; unverified claims must never enter validated analysis.
-                        _missing.append({"section": name, "claim_index": claim_index,
-                            "evidence_index": evidence_index, "page": page,
-                            "claim": claim["text"], "attempted_quote": quote, "repairable": True})
-                    else:
-                        evidence["quote"] = matches.pop()
+                # Only layout artifacts may differ: never rewrite words, punctuation or page numbers.
+                exact = _find_on_page(quote, pages[page - 1])
+                if exact is None:
+                    if _missing is None:
+                        raise AnalysisValidationError(f"evidence quote not found on stated page (section={name}, claim={claim_index}, evidence={evidence_index}, page={page})")
+                    # Collect internally; unverified claims must never enter validated analysis.
+                    _missing.append({"section": name, "claim_index": claim_index,
+                        "evidence_index": evidence_index, "page": page,
+                        "claim": claim["text"], "attempted_quote": quote, "repairable": True})
+                else:
+                    evidence["quote"] = exact
     return data
 
 
@@ -246,9 +285,12 @@ def analyze_paper(client: Any, *, model: str, pages: tuple[str, ...], scope: str
         first = getattr(usage, name, None)
         second = getattr(repair_usage, name, None) if repair_attempted else 0
         return first + second if first is not None and second is not None else None
+    # With refusal fallbacks a different model can answer; record who actually did.
+    served_model = getattr(response, "model", None)
     result = {"analysis": analysis, "analysis_status": "partial" if unverified_claims else "complete",
             "unverified_claims": unverified_claims, "scope": scope, "input_extraction_limitations": list(extraction_limitations),
-            "model": model, "instruction_version": INSTRUCTION_VERSION,
+            "model": model, "served_model": served_model if isinstance(served_model, str) else None,
+            "instruction_version": INSTRUCTION_VERSION,
             "evidence_repair": {"attempted": repair_attempted, "status": repair_status, "count": len(issues),
                                 "failure_type": repair_failure_type, "instruction_version": REPAIR_VERSION if issues else None},
             "usage": {"input_tokens": total_tokens("input_tokens"), "output_tokens": total_tokens("output_tokens")}}

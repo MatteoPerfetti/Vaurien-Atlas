@@ -63,6 +63,38 @@ class AnalystTests(unittest.TestCase):
         self.assertEqual(checked["findings"][0]["evidence"][0]["quote"], "supporting\n   text")
         self.assertEqual(data["findings"][0]["evidence"][0]["quote"], "supporting text")
 
+    def test_line_break_hyphenation_matches_and_keeps_exact_source(self):
+        # pypdf keeps words split at line ends; models quote them whole.
+        source = ("The shallow water equa-\ntions are well-\nknown here.",)
+        for quote, exact in (("water equations", "water equa-\ntions"),
+                             ("are well-known", "are well-\nknown")):
+            data = valid()
+            data["findings"][0]["evidence"][0]["quote"] = quote
+            with self.subTest(quote=quote):
+                checked = validate_analysis(data, source)
+                self.assertEqual(checked["findings"][0]["evidence"][0]["quote"], exact)
+
+    def test_hyphenation_tolerance_does_not_accept_other_differences(self):
+        source = ("The shallow water equa-\ntions are used.",)
+        # Case, an added hyphen, missing letters or joined words are real differences, not layout.
+        for quote in ("Water equations", "shallow-water equations", "water equaions", "shallowwater"):
+            data = valid()
+            data["findings"][0]["evidence"][0]["quote"] = quote
+            with self.subTest(quote=quote), self.assertRaises(AnalysisValidationError):
+                validate_analysis(data, source)
+
+    def test_served_model_is_recorded(self):
+        # With refusal fallbacks another model may answer; the result must say so.
+        responses = Responses(valid())
+        response = responses.create
+        def create(**kwargs):
+            reply = response(**kwargs)
+            reply.model = "claude-opus-5"
+            return reply
+        result = analyze_paper(SimpleNamespace(responses=SimpleNamespace(create=create)), model="claude-opus-5-5",
+            pages=("Some supporting text here.",), scope="full_text", extraction_limitations=[])
+        self.assertEqual((result["model"], result["served_model"]), ("claude-opus-5-5", "claude-opus-5"))
+
     def test_wrong_words_or_page_are_never_repaired(self):
         data = valid()
         data["findings"][0]["evidence"][0]["quote"] = "supporting invented text"
