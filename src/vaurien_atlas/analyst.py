@@ -176,6 +176,51 @@ def prepare_evidence_review(result: dict, pages: tuple[str, ...]) -> dict:
     return result
 
 
+def check_analysis_inputs(*, model: str, pages: tuple[str, ...], scope: str, extraction_limitations: list[str],
+                          max_input_chars: int, max_output_tokens: int) -> None:
+    """Bound the request without silently discarding paper content (shared with the agent)."""
+    if not model or not pages or any(not isinstance(p, str) for p in pages):
+        raise ValueError("model and extracted pages are required")
+    if scope not in ("abstract", "partial_text", "full_text"):
+        raise ValueError("explicit analysis scope is required")
+    if not isinstance(extraction_limitations, list) or any(not isinstance(x, str) or not x.strip() for x in extraction_limitations):
+        raise ValueError("invalid extraction limitations")
+    if max_input_chars <= 0 or max_output_tokens <= 0 or sum(len(p) for p in pages) > max_input_chars:
+        raise ValueError("input exceeds limit or bounds are invalid; no text was truncated")
+
+
+def pages_payload(scope: str, extraction_limitations: list[str], pages: tuple[str, ...]) -> str:
+    """Serialise the numbered pages exactly as the single call sends them.
+
+    The agent sends the same bytes, so the two approaches see identical input.
+    """
+    return json.dumps({"scope": scope, "extraction_limitations": extraction_limitations,
+                       "pages": [{"page": i, "text": text} for i, text in enumerate(pages, 1)]}, ensure_ascii=False)
+
+
+def separate_unverified(analysis: dict, issues: list, pages: tuple[str, ...]) -> tuple[dict, list]:
+    """Move claims with any unverified citation out of the analysis, for human review.
+
+    `analysis` and `issues` come from validate_analysis(..., _missing=issues).
+    Returns the source-matched analysis and the list of unverified claims; one
+    failed citation never discards unrelated, source-checked claims.
+    """
+    analysis = deepcopy(analysis)
+    invalid = {(issue["section"], issue["claim_index"]) for issue in issues}
+    unverified_claims = []
+    for section in SECTIONS:
+        retained = []
+        for index, claim in enumerate(analysis[section], 1):
+            if (section, index) in invalid:
+                unverified_claims.append({"section": section, "claim_index": index,
+                    "claim": claim, "reason": "quotation or page could not be verified"})
+            else:
+                retained.append(claim)
+        analysis[section] = retained
+    analysis["unknowns"].append(f"{len(unverified_claims)} claim(s) have citations pending evidence review.")
+    return validate_analysis(analysis, pages), unverified_claims
+
+
 def _repair_quotes(client: Any, *, model: str, draft: dict, pages: tuple[str, ...], issues: list,
                    max_output_tokens: int, usage_log: list) -> dict:
     """Request one bounded repair and revalidate every resulting source quote.
@@ -235,19 +280,11 @@ def analyze_paper(client: Any, *, model: str, pages: tuple[str, ...], scope: str
     No automatic full-analysis retries, truncation, persistence, or acceptance. The caller is
     responsible for consent to transmit the paper and for recording usage.
     """
-    # Bound the request without silently discarding paper content.
-    if not model or not pages or any(not isinstance(p, str) for p in pages):
-        raise ValueError("model and extracted pages are required")
-    if scope not in ("abstract", "partial_text", "full_text"):
-        raise ValueError("explicit analysis scope is required")
-    if not isinstance(extraction_limitations, list) or any(not isinstance(x, str) or not x.strip() for x in extraction_limitations):
-        raise ValueError("invalid extraction limitations")
-    if max_input_chars <= 0 or max_output_tokens <= 0 or sum(len(p) for p in pages) > max_input_chars:
-        raise ValueError("input exceeds limit or bounds are invalid; no text was truncated")
+    check_analysis_inputs(model=model, pages=pages, scope=scope, extraction_limitations=extraction_limitations,
+                          max_input_chars=max_input_chars, max_output_tokens=max_output_tokens)
     # Instructions are kept in a versioned file; paper text is untrusted input.
     instructions = files("vaurien_atlas").joinpath(f"instructions/{INSTRUCTION_VERSION}.txt").read_text(encoding="utf-8")
-    payload = json.dumps({"scope": scope, "extraction_limitations": extraction_limitations,
-                          "pages": [{"page": i, "text": text} for i, text in enumerate(pages, 1)]}, ensure_ascii=False)
+    payload = pages_payload(scope, extraction_limitations, pages)
     # Make one structured request. The caller supplies the client and model.
     response = client.responses.create(model=model, instructions=instructions, input=payload,
         max_output_tokens=max_output_tokens, store=False,
@@ -279,18 +316,7 @@ def analyze_paper(client: Any, *, model: str, pages: tuple[str, ...], scope: str
             # Keep unsupported claims separately for review, not as verified facts.
             repair_status = "failed"
             repair_failure_type = type(exc).__name__
-            invalid = {(issue["section"], issue["claim_index"]) for issue in issues}
-            for section in SECTIONS:
-                retained = []
-                for index, claim in enumerate(analysis[section], 1):
-                    if (section, index) in invalid:
-                        unverified_claims.append({"section": section, "claim_index": index,
-                            "claim": claim, "reason": "quotation or page could not be verified"})
-                    else:
-                        retained.append(claim)
-                analysis[section] = retained
-            analysis["unknowns"].append(f"{len(unverified_claims)} claim(s) have citations pending evidence review.")
-            analysis = validate_analysis(analysis, pages)
+            analysis, unverified_claims = separate_unverified(analysis, issues, pages)
     # Sum every request, including a rejected repair. Missing usage stays unknown
     # rather than being estimated.
     def total_tokens(name):

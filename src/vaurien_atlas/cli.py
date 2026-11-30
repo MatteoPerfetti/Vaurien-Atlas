@@ -1,7 +1,8 @@
 """Command-line entry point: manual import, model-backed analysis and mapping, local review.
 
-Model calls happen only in analyze-pdf (on a cache miss) and map-topics; every
-other command reads or updates local SQLite only.
+Model calls happen only in analyze-pdf (on a cache miss), map-topics and
+process-pdf; every other command (including agent-trace) reads or updates
+local SQLite only.
 """
 
 import argparse
@@ -85,6 +86,11 @@ def main(argv: list[str] | None = None) -> int:
     analyze.add_argument("--model", help=f"model name (default: {CLAUDE_DEFAULT_MODEL} for anthropic-api, "
                          "gpt-6-luna for chatgpt-plan; required for openai-api)")
     analyze.add_argument("--retry-partial", action="store_true", help="rerun a cached partial analysis")
+    analyze.add_argument("--agent", action="store_true",
+                         help="use the tool-using analyst agent instead of a single call (anthropic-api only)")
+    analyze.add_argument("--max-cost", type=float, help="agent cost ceiling in USD for this run (default 0.10)")
+    analyze.add_argument("--fresh", action="store_true",
+                         help="ignore the cache and make a new paid run (e.g. to measure run-to-run variability)")
     pending = sub.add_parser("review-list", help="show pending topic and relationship proposals")
     pending.add_argument("--db", required=True)
     review = sub.add_parser("review-decide", help="accept or reject one pending proposal")
@@ -133,12 +139,127 @@ def main(argv: list[str] | None = None) -> int:
     mapping.add_argument("--model", help="model name (defaults as for analyze-pdf)")
     mapping.add_argument("--query", action="append", default=[], help="literal candidate search; may be repeated")
     mapping.add_argument("--allow-partial", action="store_true", help="explicitly map only source-matched claims from a partial analysis")
+    mapping.add_argument("--agent", action="store_true",
+                         help="use the mapper agent, which searches all topics itself (anthropic-api only)")
+    mapping.add_argument("--max-cost", type=float, help="agent cost ceiling in USD for this run (default 0.05)")
     stats = sub.add_parser("analysis-stats", help="compare recorded analysis runs (local only, no model call)")
     stats.add_argument("--db", required=True)
+    process = sub.add_parser("process-pdf", help="import, analyze (agent) and map (agent) one PDF, then stop for review")
+    process.add_argument("pdf", help="path to the original PDF")
+    process.add_argument("--db", required=True)
+    process.add_argument("--status", required=True, choices=[s.value for s in ReadingStatus])
+    process.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
+    process.add_argument("--max-cost", type=float, help="cost ceiling in USD for both agents together (default 0.20)")
+    process.add_argument("--allow-partial", action="store_true", help="map a partial analysis's source-matched claims")
+    titles = sub.add_parser("extract-titles", help="read title, first author and year from page 1 (one small model call per paper)")
+    titles.add_argument("--db", required=True)
+    titles.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
+    titles.add_argument("--force", action="store_true", help="re-extract papers that already have model metadata")
+    set_title = sub.add_parser("set-title", help="set a paper's title, first author and year by hand (local only)")
+    set_title.add_argument("--db", required=True)
+    set_title.add_argument("--paper", required=True, help="paper UUID")
+    set_title.add_argument("--title", required=True)
+    set_title.add_argument("--author", help="first author's surname")
+    set_title.add_argument("--year", type=int)
+    rename = sub.add_parser("rename-pdfs", help="rename registered PDFs to 'Author Year - Title.pdf' (dry run unless --apply)")
+    rename.add_argument("--db", required=True)
+    rename.add_argument("--folder", required=True, help="only files inside this folder are renamed")
+    rename.add_argument("--apply", action="store_true", help="actually rename; without it, only show the plan")
+    rename.add_argument("--undo", action="store_true", help="restore the original names of earlier renames")
+    export = sub.add_parser("export-obsidian", help="write papers and topics as notes into an Obsidian vault")
+    export.add_argument("--db", required=True)
+    export.add_argument("--vault", required=True, help="vault folder; notes go only into its 'Vaurien Atlas' subfolder")
+    export.add_argument("--include-proposed", action="store_true",
+                        help="also export unreviewed proposals, clearly marked")
+    export.add_argument("--dry-run", action="store_true", help="report what would change without writing")
+    trace = sub.add_parser("agent-trace", help="show what an agent did, turn by turn (local only)")
+    trace.add_argument("--db", required=True)
+    trace.add_argument("--run", required=True, help="agent run UUID, or the analysis run it produced or mapped")
     args = parser.parse_args(argv)
     try:
         with closing(open_database(args.db)) as connection:
             initialize_database(connection)
+            if args.command == "process-pdf":
+                from vaurien_atlas.claude_provider import create_anthropic
+                from vaurien_atlas.pipeline import DEFAULT_MAX_COST_PER_PAPER_USD, process_pdf
+                report = process_pdf(connection, args.pdf, status=ReadingStatus(args.status),
+                                     model=args.model or CLAUDE_DEFAULT_MODEL, client_factory=create_anthropic,
+                                     max_cost_usd=args.max_cost or DEFAULT_MAX_COST_PER_PAPER_USD,
+                                     allow_partial=args.allow_partial)
+                print(f"Paper: {report.paper_id}")
+                for step in report.steps:
+                    details = ", ".join(f"{k}={v}" for k, v in step.items() if k not in ("step", "status"))
+                    print(f"  {step['step']}: {step['status']}" + (f" ({details})" if details else ""))
+                print(f"Cost of this run: ${report.cost_usd:.6f}")
+                print(f"Stopped at {report.stopped_at}: {report.reason}")
+                if report.analysis_run_id:
+                    print(f"Trace: agent-trace --db {args.db} --run {report.analysis_run_id}")
+                if report.stopped_at == "review":
+                    print(f"Next: review-list --db {args.db}, then review-decide for each proposal.")
+                    return 0
+                return 2
+            if args.command == "extract-titles":
+                from vaurien_atlas.claude_provider import create_client
+                from vaurien_atlas.paper_metadata import extract_missing
+                report = extract_missing(connection, create_client, model=args.model or CLAUDE_DEFAULT_MODEL,
+                                         force=args.force)
+                for entry in report:
+                    detail = entry.get("name") or entry.get("reason")
+                    cost = f" (${entry['cost_usd']:.6f})" if entry.get("cost_usd") is not None else ""
+                    print(f"{entry['paper']}: {entry['status']}: {detail}{cost}")
+                if not report:
+                    print("Every paper with extracted text already has a title.")
+                return 0
+            if args.command == "set-title":
+                from vaurien_atlas.paper_metadata import save_metadata
+                paper_id = str(UUID(args.paper))
+                if not connection.execute("SELECT 1 FROM papers WHERE id=?", (paper_id,)).fetchone():
+                    raise ValueError("paper not found")
+                save_metadata(connection, paper_id, title=args.title, first_author=args.author, year=args.year,
+                              source="manual")
+                print(f"{paper_id}: title saved (manual; extraction will not overwrite it).")
+                return 0
+            if args.command == "rename-pdfs":
+                from vaurien_atlas.pdf_files import apply_renames, plan_renames, undo_renames
+                if args.undo:
+                    plans = undo_renames(connection, apply=args.apply)
+                else:
+                    plans = plan_renames(connection, args.folder)
+                    if args.apply:
+                        apply_renames(connection, plans)
+                verb = "Renamed" if args.apply else "Would rename"
+                for plan in plans:
+                    if plan.action == "rename":
+                        print(f"{verb}: {Path(plan.old_path).name}\n    -> {Path(plan.new_path).name}")
+                    else:
+                        print(f"Skipped: {Path(plan.old_path).name} ({plan.reason})")
+                if not plans:
+                    print("Nothing to rename.")
+                elif not args.apply:
+                    print("Dry run: no file was changed. Add --apply to rename.")
+                return 0
+            if args.command == "export-obsidian":
+                from vaurien_atlas.obsidian_export import export_vault
+                report = export_vault(connection, args.vault, include_proposed=args.include_proposed,
+                                      dry_run=args.dry_run)
+                prefix = "Would" if report.dry_run else "Did"
+                print(f"{prefix} create {len(report.created)}, update {len(report.updated)}, remove "
+                      f"{len(report.removed)}; unchanged {len(report.unchanged)}.")
+                for label, items in (("Created", report.created), ("Updated", report.updated),
+                                     ("Removed", report.removed),
+                                     ("Kept (edited since last export, no longer generated)", report.kept_orphans),
+                                     ("Kept (rearranged by you; delete it to regenerate)", report.kept_edited),
+                                     ("Skipped (not created by Vaurien Atlas, or markers removed)", report.conflicts)):
+                    for item in items:
+                        print(f"  {label}: {item}")
+                return 0
+            if args.command == "agent-trace":
+                from vaurien_atlas.tracing import format_trace, load_trace
+                found = load_trace(connection, args.run)
+                if found is None:
+                    raise ValueError("no agent run found for that ID")
+                print(format_trace(found))
+                return 0
             if args.command == "analysis-stats":
                 from vaurien_atlas.metrics import summarize_runs
                 print(json.dumps(summarize_runs(connection), ensure_ascii=False, indent=2))
@@ -190,20 +311,31 @@ def main(argv: list[str] | None = None) -> int:
                 run_id = UUID(args.run)
                 if len(args.query) > 5:
                     raise ValueError("at most five candidate queries are allowed")
-                row = connection.execute("""SELECT r.paper_id, r.result_json, e.pages_json FROM analysis_runs r
-                    JOIN extractions e ON e.sha256=r.fingerprint WHERE r.id=? AND r.status='completed'
-                    AND e.extractor_version=?""", (str(run_id), args.extractor_version)).fetchone()
-                if row is None:
-                    raise ValueError("completed run or matching extraction not found")
-                from vaurien_atlas.analyst import prepare_evidence_review
-                pages = tuple(json.loads(row[2]))
-                saved_result = json.loads(row[1])
-                if saved_result.get("extractor_version") and saved_result["extractor_version"] != args.extractor_version:
-                    raise ValueError("extraction version differs from the recorded run")
-                saved_result = prepare_evidence_review(saved_result, pages)
-                if saved_result.get("analysis_status") == "partial" and not args.allow_partial:
-                    raise ValueError("analysis is partial; review unverified claims or use --allow-partial")
-                analysis = saved_result["analysis"]
+                if args.max_cost is not None and (not args.agent or args.max_cost <= 0):
+                    raise ValueError("--max-cost needs --agent and a positive amount")
+                if args.agent:
+                    if args.provider != "anthropic-api" or args.query:
+                        raise ValueError("--agent requires anthropic-api and searches topics itself (no --query)")
+                    from vaurien_atlas.claude_provider import create_anthropic
+                    from vaurien_atlas.mapper_agent import DEFAULT_MAX_COST_USD, run_mapper_agent
+                    model = _resolve_model(args)
+                    try:
+                        summary, _ = run_mapper_agent(create_anthropic(), connection, analysis_run_id=run_id,
+                            extractor_version=args.extractor_version, model=model, allow_partial=args.allow_partial,
+                            max_cost_usd=args.max_cost or DEFAULT_MAX_COST_USD)
+                    except Exception as exc:
+                        print(f"Mapper agent failed ({_describe_failure(exc)}); no proposals were staged. "
+                              f"See agent-trace --run {run_id}.", file=sys.stderr)
+                        return 2
+                    cost = summary["cost_usd"]
+                    print(f"Staged {summary['new_topics']} new topics and {summary['links']} links for review "
+                          f"({summary['reused_topics']} reuse existing topics); {summary['turns']} turns, "
+                          f"estimated cost {'unknown' if cost is None else f'${cost:.6f}'}. "
+                          f"Trace: agent-trace --run {summary['agent_run']}")
+                    return 0
+                from vaurien_atlas.topic_mapper import load_mapping_source
+                paper_id, analysis, pages = load_mapping_source(connection, run_id, args.extractor_version,
+                                                                args.allow_partial)
                 # Retrieve only bounded candidates selected by explicit search terms.
                 candidates = {}
                 for query in args.query:
@@ -215,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
                     client = _make_client(args.provider, model)
                     proposals = propose_topics(client, model=model, analysis=analysis, pages=pages, candidates=candidates,
                                                max_output_tokens=_max_output_tokens(args.provider, mapper=True))
-                    stage_proposals(connection, paper_id=UUID(row[0]), proposals=proposals, analysis=analysis,
+                    stage_proposals(connection, paper_id=UUID(paper_id), proposals=proposals, analysis=analysis,
                         pages=pages, candidates=candidates, provenance=f"{VERSION}; provider={args.provider}; model={model}; analysis={run_id}",
                         analysis_run_id=run_id, extractor_version=args.extractor_version, allow_partial=args.allow_partial)
                 except Exception as exc:
@@ -237,17 +369,25 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"Extraction failed: {exc}", file=sys.stderr)
                     return 2
                 # The model must be told what text-only extraction can miss.
-                limitations = ["Text-only extraction: formulas, figures and layout may be missing or inaccurate."]
-                if extraction.empty_pages:
-                    limitations.append("No extracted text on pages: " + ", ".join(map(str, extraction.empty_pages)))
+                from vaurien_atlas.pipeline import extraction_limitations
+                limitations = extraction_limitations(extraction)
                 model = _resolve_model(args)
+                if args.agent and args.provider != "anthropic-api":
+                    raise ValueError("--agent requires the anthropic-api provider")
+                if args.max_cost is not None and (not args.agent or args.max_cost <= 0):
+                    raise ValueError("--max-cost needs --agent and a positive amount")
+                if args.agent:
+                    from vaurien_atlas.claude_provider import create_anthropic as factory
+                else:
+                    factory = lambda: _make_client(args.provider, model)
                 try:
                     # The client factory runs only on a cache miss, so a cache hit needs no credentials.
-                    run_id, result, cached = run_analysis(connection, lambda: _make_client(args.provider, model),
+                    run_id, result, cached = run_analysis(connection, factory,
                         paper_id=UUID(row[1]), fingerprint=row[0], pages=extraction.pages,
                         extractor_version=extraction.extractor_version, model=model, scope="full_text",
                         extraction_limitations=limitations, provider=args.provider, retry_partial=args.retry_partial,
-                        max_output_tokens=_max_output_tokens(args.provider, mapper=False))
+                        max_output_tokens=_max_output_tokens(args.provider, mapper=False),
+                        mode="agent" if args.agent else "single", max_cost_usd=args.max_cost, fresh=args.fresh)
                 except Exception as exc:
                     print(f"Analysis failed ({_describe_failure(exc)}); see analysis-stats for the run status.", file=sys.stderr)
                     return 2
@@ -258,6 +398,11 @@ def main(argv: list[str] | None = None) -> int:
                 cost = estimate_cost(result.get("served_model") or model, usage)
                 print(f"Tokens: input {usage.get('input_tokens')}, output {usage.get('output_tokens')}; "
                       f"estimated cost: {'unknown' if cost is None else f'${cost:.6f}'}")
+                if "agent" in result:
+                    agent = result["agent"]
+                    print(f"Agent: {agent['status']} after {agent['turns']} turns; tool calls {agent['tool_calls']}; "
+                          f"submissions {agent['submissions']} ({agent['rejected_submissions']} rejected). "
+                          f"Trace: agent-trace --run {run_id}")
                 if result.get("analysis_status") == "partial":
                     print("Partial analysis: some claims have unverified quotations; review unverified_claims.")
                 print(json.dumps(result, ensure_ascii=False, indent=2))

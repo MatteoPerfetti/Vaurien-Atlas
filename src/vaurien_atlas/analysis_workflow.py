@@ -14,11 +14,26 @@ from vaurien_atlas.storage import _require_foreign_keys
 PROVIDERS = ("anthropic-api", "openai-api", "chatgpt-plan")
 
 
+MODES = ("single", "agent")
+
+
 def run_analysis(connection, client_factory, *, paper_id: UUID, fingerprint: str, pages: tuple[str, ...],
                  extractor_version: str, model: str, scope: str, extraction_limitations: list[str],
                  max_input_chars: int = 200_000, max_output_tokens: int = 4000, provider: str = "openai-api",
-                 retry_partial: bool = False):
-    """Return (run_id, result, cached); client_factory is only called on cache miss."""
+                 retry_partial: bool = False, mode: str = "single", max_turns: int | None = None,
+                 max_cost_usd: float | None = None, fresh: bool = False):
+    """Return (run_id, result, cached); client_factory is only called on cache miss.
+
+    mode="single" is the phase 0 call (client_factory returns a `responses.create`
+    client). mode="agent" runs the analyst agent (client_factory returns the raw
+    Anthropic client) and traces every turn in agent_runs/agent_steps.
+    fresh=True ignores the cache and always makes a new (paid) run, e.g. to
+    measure how much results vary between runs on the same input.
+    """
+    if mode not in MODES:
+        raise ValueError("unknown analysis mode")
+    if mode == "agent" and provider != "anthropic-api":
+        raise ValueError("the analyst agent requires the anthropic-api provider")
     _require_foreign_keys(connection)
     if connection.in_transaction:
         raise ValueError("analysis requires a connection without pending changes")
@@ -49,9 +64,18 @@ def run_analysis(connection, client_factory, *, paper_id: UUID, fingerprint: str
         # Added only for this provider so existing OpenAI cache keys stay unchanged.
         from vaurien_atlas.claude_provider import request_settings
         inputs["provider_settings"] = request_settings(model)
+    if mode == "agent":
+        # Added only for agent runs so existing single-call cache keys stay valid.
+        from vaurien_atlas import analyst_agent
+        max_turns = max_turns or analyst_agent.DEFAULT_MAX_TURNS
+        max_cost_usd = max_cost_usd or analyst_agent.DEFAULT_MAX_COST_USD
+        inputs.update(mode="agent", agent_instruction_version=analyst_agent.AGENT_INSTRUCTION_VERSION,
+                      agent_instructions=analyst_agent.instructions(),
+                      agent_tools_version=analyst_agent.AGENT_TOOLS_VERSION,
+                      max_turns=max_turns, max_cost_usd=max_cost_usd)
     key = hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     row = connection.execute("SELECT id, result_json FROM analysis_runs WHERE cache_key=? AND status='completed' ORDER BY rowid DESC LIMIT 1", (key,)).fetchone()
-    if row:
+    if row and not fresh:
         # Revalidate cached quotations against the supplied source pages.
         result = json.loads(row[1])
         result["analysis"] = validate_analysis(result["analysis"], pages)
@@ -60,18 +84,38 @@ def run_analysis(connection, client_factory, *, paper_id: UUID, fingerprint: str
     # Persist the running state before making a potentially long model call.
     run_id = uuid4()
     started = datetime.now(timezone.utc).isoformat()
+    instruction_version = inputs.get("agent_instruction_version", INSTRUCTION_VERSION)
     with connection:
         connection.execute("INSERT INTO analysis_runs (id,paper_id,fingerprint,cache_key,model,instruction_version,status,started_at) VALUES (?,?,?,?,?,?,?,?)",
-                           (str(run_id), str(paper_id), fingerprint, key, model, INSTRUCTION_VERSION, "running", started))
+                           (str(run_id), str(paper_id), fingerprint, key, model, instruction_version, "running", started))
     begin = time.monotonic()
+    tracer = None
     try:
-        result = analyze_paper(client_factory(), model=model, pages=pages, scope=scope,
-                               extraction_limitations=extraction_limitations, max_input_chars=max_input_chars,
-                               max_output_tokens=max_output_tokens)
+        if mode == "agent":
+            from vaurien_atlas.analyst_agent import analyze_paper_agent
+            from vaurien_atlas.tracing import AgentTracer
+            tracer = AgentTracer(connection, kind="analyst", model=model, paper_id=str(paper_id),
+                                 analysis_run_id=str(run_id), instruction_version=instruction_version)
+            result, outcome = analyze_paper_agent(client_factory(), model=model, pages=pages, scope=scope,
+                extraction_limitations=extraction_limitations, max_input_chars=max_input_chars,
+                max_output_tokens=max_output_tokens, max_turns=max_turns, max_cost_usd=max_cost_usd,
+                on_step=tracer.on_step)
+            tracer.finish(outcome)
+        else:
+            result = analyze_paper(client_factory(), model=model, pages=pages, scope=scope,
+                                   extraction_limitations=extraction_limitations, max_input_chars=max_input_chars,
+                                   max_output_tokens=max_output_tokens)
         result["provider"] = provider
         result["extractor_version"] = extractor_version
         encoded = json.dumps(result, ensure_ascii=False)
     except Exception as exc:
+        if tracer is not None:
+            # An agent that simply never submitted still has a real status and usage to record.
+            outcome = getattr(exc, "outcome", None)
+            if outcome is not None:
+                tracer.finish(outcome)
+            else:
+                tracer.fail(exc)
         # Record only the error type, avoiding sensitive exception details in SQLite.
         with connection:
             connection.execute("UPDATE analysis_runs SET status='failed',finished_at=?,duration_seconds=?,failure_type=? WHERE id=?",

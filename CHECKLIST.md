@@ -43,6 +43,34 @@
   Observations: all 5 pending quotations across two SWA runs are verbatim text cited on an adjacent page (1 vs 2, 10 vs 9); none were invented. The repair step cannot fix this because it only searches the cited page. Two runs on the same paper produced 38 and 25 claims, so evaluations need several runs per paper. Output tokens (including thinking) are about 70% of the cost. Earlier OpenAI run on SWA for reference: 24 claims matched, 6 pending.
 
 - Phase 1, step 1: added the analyst agent's tools (`agent_tools.py`): `get_page`, `search_text`, `verify_quote` and `submit_analysis`, with strict schemas. `verify_quote` reports `wrong_page` with the pages where a quotation does occur, plus `case_mismatch`, `ambiguous` and `not_found` hints. `submit_analysis` uses the phase 0 validation and refuses until every citation verifies. Offline tests only; applied to the three pending quotations of the second SWA run, all were reported as `wrong_page`, found on page 2. The agent loop is not written yet.
+- Phase 1, step 2: hand-written agent loop (`agent_loop.py`) shared by all agents. Turn and cost limits, one reminder when the model stops without submitting, no tool execution on `max_tokens`/`refusal`, tool errors returned as `is_error` results, prompt caching (explicit breakpoint on the paper plus automatic caching of the conversation tail) and cache-aware cost estimates. The streamed call and its controlled error messages are shared with the single-call adapter (`claude_provider.stream_message`). Tested with scripted turns and with the real SDK against an in-memory transport; not yet run live.
+- Phase 2: agent tracing. Schema version 7 adds `agent_runs` and `agent_steps` (each turn's stop reason, tokens, duration and tool calls with short arguments and outcome label; no page text). `AgentTracer` is the loop's `on_step` callback and commits every step. New local command `agent-trace --run ID` accepts an agent run ID or the analysis run it produced or mapped. The test database was backed up to `data/vaurien-first-test.backup-2026-11-30-v6.sqlite3` before its migration.
+- Phase 1, step 3: analyst agent (`analyst_agent.py`, instructions `analyst_agent_v1`). Same page payload and validation as the single call; same result shape plus an `agent` block, so storage, stats, mapper and evidence review work unchanged. If limits stop it after a rejected submission, source-matched claims are kept as `partial`. `analyze-pdf --agent [--max-cost USD]`; the mode is part of the cache key (single-call keys unchanged). First live runs (Haiku, 2026-11-30):
+
+  | Paper | Mode | Status | Claims / quotes matched | Pending | Turns | Cost | Time |
+  |---|---|---|---|---|---|---|---|
+  | SWA | single call | partial | 23 / 26 | 3 | 1 | $0.0089 | 56 s |
+  | SWA | agent | complete | 27 / 50 | 0 | 4 (30 verify_quote, 1 submission) | $0.0143 | 77 s |
+  | Pitman 2011 | single call | complete | 44 / 44 | 0 | 1 | $0.0128 | 77 s |
+  | Pitman 2011 | agent | complete | 32 / 51 | 0 | 6 (55 verify_quote, 2 submissions) | $0.0245 | 111 s |
+
+  On SWA, `verify_quote` reported `wrong_page` for the same sentence the baseline mis-cited, and the agent fixed it before submitting. On the clean paper the agent cost about twice as much and made fewer but better-supported claims. Prompt caching worked: almost all input was read from or written to the cache. One run per paper, so variability is not yet measured.
+- Phase 3: mapper agent (`mapper_agent.py`, instructions `topic_mapper_agent_v1`). Tools: `search_topics` over accepted, proposed and rejected topics (name, alias, definition), `get_topic` with passages from linked papers, and `submit_proposals`, which reports name collisions (with the existing ID to reuse), links to rejected topics, duplicate links and quotations not in the analysis before anything is written. Tools are read-only; staging happens once, after an accepted submission, through `stage_proposals`, which can now link to still-proposed topics (`allow_proposed_candidates`). Review order is unchanged: a link is accepted only after its topic. The validated analysis is passed in the first message instead of through a `list_evidence` tool, since the agent always needs all of it and it stays cached. `map-topics --agent [--max-cost USD]`. Live runs on both papers (Haiku): 4 specific topics each (e.g. "Stochastic Weight Averaging", "Wave-wash hunting by killer whales"), no generic or cross-domain topic, 4 turns and about $0.003 per paper. Topic reuse is covered by offline tests only, since the two papers share no concept.
+- Phase 5 (first part): deterministic orchestrator `pipeline.py` and command `process-pdf PDF --db --status [--max-cost USD] [--allow-partial]`: import, extract, analyst agent, mapper agent, then stop for review. Plain code rather than an orchestrating agent, because the steps are fixed. Idempotent: a rerun reuses every cache and does not map the same analysis twice. One cost ceiling per paper (default $0.20) shared by both agents; a partial analysis stops before mapping; the model client is created only when needed. Live runs (2026-11-30): SWAG (`1902.02476v2.pdf`) stopped at extraction with the known pypdf skipped-content warning, at no cost. SafeOpt (`sui15icml-long.pdf`): complete analysis, 6 new topics, $0.020. The related NeurIPS 2019 safe-exploration paper: complete analysis, 3 new topics plus 5 reused from SafeOpt (after 14 catalogue searches), $0.019. Result: a two-paper "safe exploration" cluster, with the killer whale and SWA topics kept separate. Some proposed topics are broad (e.g. "Gaussian process"); review decides.
+- Obsidian export (`obsidian_export.py`, command `export-obsidian --db --vault PATH [--include-proposed] [--dry-run]`): one-way and deterministic. It writes only inside `<vault>/Vaurien Atlas/` (papers, topics, an index note) with full-path wikilinks. A manifest records every file it created and the hash it wrote. It never overwrites files it did not create, keeps everything outside the `%% vaurien:begin/end %%` markers, and deletes an orphan only if it is unedited. Writes are atomic. Analyses are labelled as generated and unreviewed; proposals appear only with `--include-proposed`, with a visible "Unreviewed proposal" callout. Paper text is flattened and neutralised (wikilinks, tags, comments, math, HTML) so a PDF cannot inject markup. Live test on the user's vault `Knowledge map` (2026-11-30): backed up to `data/vault-backup-2026-11-30/`, dry run, then export with `--include-proposed` created 22 notes (4 papers, 17 topics, index). A second export changed nothing, and the two existing notes and `.obsidian` settings kept identical hashes.
+- Phase 4 (first measurement): `analyze-pdf --fresh` bypasses the cache to measure run-to-run variability, and `tools/compare_runs.py DATABASE` prints comparison tables from SQLite. Claude runs on the two baseline papers (2026-11-30; ranges are min-max):
+
+  | Paper | Mode | Runs | Complete | Claims matched | Quotes matched | Quotes pending | Turns | Cost per run |
+  |---|---|---|---|---|---|---|---|---|
+  | SWA | single call | 3 | 1/3 | 23-36 | 26-41 | 0-3 | 1 | $0.009-$0.010 |
+  | SWA | agent | 2 | 2/2 | 27-40 | 50-66 | 0 | 3-4 | $0.014-$0.026 |
+  | Pitman 2011 | single call | 2 | 2/2 | 28-44 | 40-44 | 0 | 1 | $0.011-$0.013 |
+  | Pitman 2011 | agent | 2 | 2/2 | 32-38 | 51-56 | 0 | 4-6 | $0.022-$0.025 |
+
+  Findings: the agent completed every run with no pending quotation, while the single call left the harder SWA paper partial in 2 of 3 runs. The agent cost about 1.5-2.5x more, mostly output and thinking tokens around its many `verify_quote` calls (30-55 per run). Claim counts vary by up to about 40% between identical runs, so single runs prove little. The mapper agent cost $0.003-$0.005 per paper. Total model spend for this plan was about $0.15 of the $1 budget. Not yet measured: whether claims are scientifically right, and topic quality beyond inspection.
+- Readable titles: schema version 8 adds `paper_metadata` (title, first author, year, with source `model` or `manual`) and `file_renames`. `extract-titles` makes one small Haiku call per paper and keeps a title only if it occurs on the first two pages (case, spacing and hyphens ignored, because pypdf inserts spaces inside words such as "A veraging"). Author and year are kept only if they appear there too. `set-title` sets values by hand, and they are never overwritten. `process-pdf` now extracts the title after extraction. Live: titles for all 5 papers with text, about $0.0005 each. The years printed on the page can differ from the conference year (Izmailov 2019 is the arXiv version of a 2018 paper).
+- Obsidian presentation redesign: `Home.md` dashboard, `Maps/Paper map.canvas` and `Maps/Topic map.canvas` (cards in labelled clusters), paper notes named "Author Year - Title" with an "In brief" box, an Open PDF link, linked papers by shared topics and collapsed analysis sections, and topic notes with related topics. A rearranged map is kept, not regenerated. Live on the vault (backup `data/vault-backup-2026-11-30-b/`): old notes were replaced and an immediate second export changed nothing. The two Obsidian welcome notes had already been deleted in Obsidian before this export, and are in the first backup.
+- `rename-pdfs --folder F [--apply] [--undo]`: renames PDFs to "Author Year - Title.pdf" with a dry run by default. Only files inside the folder are renamed, only if their bytes match the registration, and never over an existing file. Database paths are updated and every rename is logged for undo. Dry run on the library: 3 renames proposed; the annotated Pitman PDF and the untitled SWAG PDF are skipped. Not applied; the user decides.
 
 ## Decisions
 
@@ -54,26 +82,38 @@
 - The project is also a vehicle for learning to build agentic systems on a real case. Make a step agentic only where exploration and feedback help (analyst, mapper, later a scout); import, fingerprinting, extraction and caching stay deterministic. Agents get validators as tools, may only write proposals, and every turn is traced.
 - Use Claude through the Anthropic API for model calls. Default to `claude-haiku-5-5` to keep cost low (Opus was judged too expensive); compare Sonnet/Opus on the same papers only when the metrics show Haiku falls short. The OpenAI routes remain available but are no longer the default; the ChatGPT plan OAuth route is considered fragile.
 - Write the first agent loop by hand on the Messages API to learn its mechanics, then compare with the SDK Tool Runner and Managed Agents.
+- The pipeline that coordinates the agents is plain code, not an orchestrating agent, because its steps are fixed. An orchestrating agent is deferred to the scout phase, where the task is open-ended (confirmed with the user, 2026-11-30).
+- The Obsidian export goes to the user's real vault `Knowledge map`, but only into its `Vaurien Atlas/` subfolder, after a backup. Proposals may be exported if clearly marked as unreviewed (decided with the user, 2026-11-30).
 - Use an available chat session (Claude Code or similar) for daily conversation and literature discovery instead of calling the API from the application for those interactions.
 - Consider an automated literature scout with Undermind later if actual costs are acceptable and a supported standalone integration is verified. Chat tool availability alone does not prove standalone access.
 
 ## Agentic roadmap
 
 0. Single-call Claude baseline with metrics (done; see the baseline table above).
-1. Analyst agent: hand-written tool loop with `get_page`, `search_text`, `verify_quote` and `submit_analysis`; submission is rejected until quotations validate. Bounded turns.
-2. Tracing: `agent_runs` / `agent_steps` tables recording each turn, tool call, token count and stop reason.
-3. Mapper agent: tools to search accepted and proposed topics, read a topic and propose a link; read-only database access except staging proposals. Resolves name collisions with proposed topics.
-4. Evaluations: a small reference set; compare phase 0 with the agents on matched quotations, link quality and cost per paper.
-5. Orchestration: coordinate analyst and mapper; later a literature scout using server-side web search and an on-demand learning planner.
+1. Analyst agent: hand-written tool loop with `get_page`, `search_text`, `verify_quote` and `submit_analysis`; submission is rejected until quotations validate. Bounded turns (done, live-tested).
+2. Tracing: `agent_runs` / `agent_steps` tables recording each turn, tool call, token count and stop reason (done).
+3. Mapper agent: tools to search accepted and proposed topics, read a topic and propose a link; read-only database access except staging proposals. Resolves name collisions with proposed topics (done, live-tested).
+4. Evaluations: a small reference set; compare phase 0 with the agents on matched quotations, link quality and cost per paper (first measurement done with `tools/compare_runs.py`; a semantic reference set is still missing).
+5. Orchestration: deterministic `process-pdf` pipeline (done). Still to do: a literature scout using server-side web search, an orchestrating research-assistant agent that uses the two agents as tools, and an on-demand learning planner.
+
+See [docs/agent-architecture.md](docs/agent-architecture.md) for the design and the reasons behind it.
 
 ## Next proposed task
 
-- Phase 1: hand-written analyst agent loop. `verify_quote` should report where a quotation actually occurs, so the agent can fix the adjacent-page errors seen in the baseline. Compare against the baseline table on the same two papers.
+- User: review the 17 proposed topics and 22 links (`review-list`, `review-decide`), then rerun `export-obsidian` to see accepted knowledge in the vault. This is also the first real test of topic quality. Optionally apply `rename-pdfs --apply`.
+- Then follow [docs/roadmap.md](docs/roadmap.md):
+  1. review and small fixes (readable review, `set-status`, `relink-pdf`, settings file);
+  2. process the whole library;
+  3. citation links and topic relations;
+  4. evaluation;
+  5. framework comparison;
+  6. new agents.
 
 ## Known issues
 
 - Annotating a PDF (highlights, notes) changes its bytes, so the file no longer matches its registered fingerprint and the path cannot be re-registered. For the test, the annotated Pitman PDF was copied to the ignored `data/test-pdfs/` and imported as a new paper. A proper fix needs a decision on paper identity across annotated versions.
-- One PDF with skipped content is still uninvestigated.
+- One PDF with skipped content is still uninvestigated. It is the SWAG paper (`1902.02476v2.pdf`): pypdf reports "Exceeded 5000 form XObject invocations".
+- Re-importing a paper keeps its first reading status, and there is no command to change it yet (roadmap step 1).
 
 ## Reproduce the privacy check
 

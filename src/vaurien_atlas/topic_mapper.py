@@ -26,8 +26,7 @@ def propose_topics(client, *, model: str, analysis: dict, pages: tuple[str, ...]
     validate_analysis(analysis, pages)
     if not isinstance(model, str) or not model.strip() or len(candidates) > 50:
         raise ValueError("a model and at most 50 candidates are required")
-    if any(not isinstance(t, Topic) or t.review_status != ReviewStatus.ACCEPTED for t in candidates):
-        raise ValueError("candidates must be accepted topics")
+    _check_candidates(candidates, allow_proposed=False)
     candidate_ids = {str(t.id) for t in candidates}
     if len(candidate_ids) != len(candidates):
         raise ValueError("candidate IDs must be unique")
@@ -48,11 +47,45 @@ def propose_topics(client, *, model: str, analysis: dict, pages: tuple[str, ...]
     return validate_topic_proposals(result, analysis=analysis, pages=pages, candidates=candidates)
 
 
-def validate_topic_proposals(result: dict, *, analysis: dict, pages: tuple[str, ...], candidates: tuple[Topic, ...]) -> dict:
+def _check_candidates(candidates: tuple[Topic, ...], allow_proposed: bool) -> None:
+    """Candidates must be accepted topics, or also still-proposed ones for the mapper agent.
+
+    Linking to a proposed topic lets a second paper reuse a topic the first paper
+    introduced, instead of creating a near-duplicate. Review still requires the
+    topic to be accepted before any link to it (review.decide). Rejected topics
+    are never valid candidates.
+    """
+    allowed = {ReviewStatus.ACCEPTED, ReviewStatus.PROPOSED} if allow_proposed else {ReviewStatus.ACCEPTED}
+    if any(not isinstance(t, Topic) or t.review_status not in allowed for t in candidates):
+        raise ValueError("candidates must be accepted topics" + (" or proposed topics" if allow_proposed else ""))
+
+
+def load_mapping_source(connection: sqlite3.Connection, run_id: UUID, extractor_version: str,
+                        allow_partial: bool) -> tuple[str, dict, tuple[str, ...]]:
+    """Return (paper_id, source-matched analysis, pages) for a completed analysis run.
+
+    A partial analysis needs explicit consent; only its source-matched claims are used.
+    """
+    row = connection.execute("""SELECT r.paper_id, r.result_json, e.pages_json FROM analysis_runs r
+        JOIN extractions e ON e.sha256=r.fingerprint WHERE r.id=? AND r.status='completed'
+        AND e.extractor_version=?""", (str(run_id), extractor_version)).fetchone()
+    if row is None:
+        raise ValueError("completed run or matching extraction not found")
+    pages = tuple(json.loads(row[2]))
+    saved_result = json.loads(row[1])
+    if saved_result.get("extractor_version") and saved_result["extractor_version"] != extractor_version:
+        raise ValueError("extraction version differs from the recorded run")
+    saved_result = prepare_evidence_review(saved_result, pages)
+    if saved_result.get("analysis_status") == "partial" and not allow_partial:
+        raise ValueError("analysis is partial; review unverified claims or use --allow-partial")
+    return row[0], saved_result["analysis"], pages
+
+
+def validate_topic_proposals(result: dict, *, analysis: dict, pages: tuple[str, ...], candidates: tuple[Topic, ...],
+                             allow_proposed_candidates: bool = False) -> dict:
     """Validate a proposal against the analysis and the supplied candidate set."""
     validate_analysis(analysis, pages)
-    if any(not isinstance(t, Topic) or t.review_status != ReviewStatus.ACCEPTED for t in candidates):
-        raise ValueError("candidates must be accepted topics")
+    _check_candidates(candidates, allow_proposed_candidates)
     candidate_ids = {str(t.id) for t in candidates}
     if not isinstance(result, dict) or set(result) != {"new_topics", "links"} or not all(isinstance(result[k], list) for k in result):
         raise ValueError("invalid mapper output")
@@ -95,7 +128,8 @@ def validate_topic_proposals(result: dict, *, analysis: dict, pages: tuple[str, 
 
 def stage_proposals(connection: sqlite3.Connection, *, paper_id: UUID, proposals: dict,
                     analysis: dict, pages: tuple[str, ...], candidates: tuple[Topic, ...], provenance: str,
-                    analysis_run_id: UUID, extractor_version: str, allow_partial: bool = False) -> None:
+                    analysis_run_id: UUID, extractor_version: str, allow_partial: bool = False,
+                    allow_proposed_candidates: bool = False) -> None:
     """Atomically stage validated new topics and paper links as proposed records.
 
     Never changes the review status of an existing topic or accepts a link.
@@ -105,7 +139,9 @@ def stage_proposals(connection: sqlite3.Connection, *, paper_id: UUID, proposals
         raise ValueError("staging requires a connection without pending changes")
     if not isinstance(paper_id, UUID) or not isinstance(provenance, str) or not provenance.strip():
         raise ValueError("paper ID and provenance are required")
-    validate_topic_proposals(proposals, analysis=analysis, pages=pages, candidates=candidates)
+    validate_topic_proposals(proposals, analysis=analysis, pages=pages, candidates=candidates,
+                             allow_proposed_candidates=allow_proposed_candidates)
+    candidate_states = "('accepted', 'proposed')" if allow_proposed_candidates else "('accepted')"
     # Recheck referenced paper, candidate states and name conflicts in the write transaction.
     with connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -141,8 +177,9 @@ def stage_proposals(connection: sqlite3.Connection, *, paper_id: UUID, proposals
         candidate_ids = {str(t.id) for t in candidates}
         for link in proposals["links"]:
             target = link["existing_id"] or new_ids[link["new_name"].strip().casefold()]
+            # Re-read the status inside the transaction: a topic may have been rejected meanwhile.
             if link["existing_id"] and (target not in candidate_ids or not connection.execute(
-                "SELECT 1 FROM topics WHERE id=? AND review_status='accepted'", (target,)).fetchone()):
+                f"SELECT 1 FROM topics WHERE id=? AND review_status IN {candidate_states}", (target,)).fetchone()):
                 raise ValueError("candidate is no longer accepted")
             # Exact duplicates are not useful proposals, regardless of prior review state.
             if connection.execute("SELECT 1 FROM relationships WHERE paper_source=? AND target=? AND relation_type='covers'",

@@ -14,7 +14,9 @@ For now, day-to-day conversation and literature discovery are intended to happen
 
 Papers, topics, evidenced relationships, reading sessions, skill evidence, projects and goals, and processing runs will have explicit records. Reading status, demonstrated understanding, processing state and review status are distinct: reading a paper does not prove mastery.
 
-SQLite will remain the source of truth. A deterministic, one-way exporter will eventually generate linked paper and topic notes, navigation and a dashboard for Obsidian. Export will first be tested in an isolated vault; generated content and personal writing must have clear ownership, and repeat exports must preserve reflections. No unrestricted two-way sync is planned.
+SQLite will remain the source of truth. A deterministic, one-way exporter generates linked paper and topic notes and an index for Obsidian (see "Export to Obsidian" below); generated content and personal writing have clear ownership, and repeat exports preserve reflections. No unrestricted two-way sync is planned.
+
+The analyst and the topic mapper also exist as tool-using agents on a hand-written loop, coordinated by a deterministic pipeline. [docs/agent-architecture.md](docs/agent-architecture.md) explains the design, the guardrails and the first measurements.
 
 Extraction and analysis should be cached with source fingerprints and model/instruction versions. Validation precedes selective review; claims require supporting passages, and unavailable cost or usage measurements stay unknown. Model configurations will be evaluated on representative papers, including unsupported claims, relationships, correction effort and cost.
 
@@ -55,9 +57,28 @@ On a cache miss this sends the extracted text to Anthropic. It uses `claude-haik
 
 `vaurien_atlas.analyst.analyze_paper` accepts any client with the shared `responses.create` shape (`claude_provider.ClaudeClient`, the OpenAI SDK or the ChatGPT plan adapter), an explicitly chosen model, numbered page texts as a tuple, scope and extraction limitations. It makes one analysis request without silent truncation, plus at most one targeted repair request if quotations fail source validation. Its schema separates paper claims, background and interpretations and requires supporting quotations. Local validation checks each quote appears on the stated page. Only extraction layout may differ: runs of whitespace, and words split by a hyphen at a line end (`equa-` + line break + `tion` matches `equation`). The exact page text is recorded; different words, letters, case, punctuation or page numbers are never silently repaired. On the first real paper about 80% of rejected quotations were such hyphenation artifacts. The repair call may propose replacement quotations from the same pages, and every replacement is rechecked. If support is still missing, the result is labeled `partial`: the affected claims are kept separately in `unverified_claims`, while the remaining analysis contains only source-matched quotations. The mapper requires explicit `--allow-partial` to use that subset. Neither a source match nor a partial result proves scientific accuracy; inspect the original paper. Instructions are versioned in `src/vaurien_atlas/instructions/`.
 
-The analyst has deterministic mocked tests and one live full-paper run, made through the ChatGPT plan route, that produced a partial result. The Claude route has simulated tests only and has not yet been run on a real paper. A scientific evaluation across representative papers has not been completed. Empty sections and unknowns are allowed. Treat outputs as proposals for review.
+The analyst has deterministic mocked tests and live runs on four real papers through the Claude route (see the tables in [CHECKLIST.md](CHECKLIST.md)). A scientific evaluation across representative papers has not been completed. Empty sections and unknowns are allowed. Treat outputs as proposals for review.
 
 Compare recorded runs with `.\.venv\Scripts\python -m vaurien_atlas.cli analysis-stats --db data\atlas.sqlite3`. It uses only local SQLite and shows each run's status, duration, source-matched and pending quotations (rechecked with the current matcher), tokens and an estimated cost at Anthropic list prices. Prices are hard-coded in `metrics.py` as of November 2026 and must be checked against the pricing page. Models without a price, and runs without token counts, show no estimate.
+
+### Agents: analyst, mapper and the full pipeline
+
+The same tasks can run as tool-using agents (Claude only). Instead of one answer, the model works in a loop with tools: the analyst checks its own quotations (`verify_quote` reports, for example, that a sentence is on page 2, not page 1) and must keep going until `submit_analysis` accepts; the mapper searches existing topics of every review status and reuses them instead of creating duplicates. Both stop at turn and cost limits and never accept anything.
+
+```powershell
+# Analyst agent for one imported PDF (default cost ceiling $0.10)
+.\.venv\Scripts\python -m vaurien_atlas.cli analyze-pdf "C:\path\to\paper.pdf" --db data\atlas.sqlite3 --agent
+# Mapper agent for a completed analysis run (default ceiling $0.05); it chooses its own topic searches
+.\.venv\Scripts\python -m vaurien_atlas.cli map-topics --db data\atlas.sqlite3 --run RUN_UUID --extractor-version EXTRACTOR_VERSION --agent
+# Everything for one PDF: import, extract, analyst agent, mapper agent, then stop for review (ceiling $0.20 per paper)
+.\.venv\Scripts\python -m vaurien_atlas.cli process-pdf "C:\path\to\paper.pdf" --db data\atlas.sqlite3 --status read
+# What an agent did, turn by turn (local only)
+.\.venv\Scripts\python -m vaurien_atlas.cli agent-trace --db data\atlas.sqlite3 --run RUN_UUID
+# Compare single-call and agent runs, and mapper runs (local only)
+.\.venv\Scripts\python tools\compare_runs.py data\atlas.sqlite3
+```
+
+`process-pdf` is idempotent: a rerun reuses every cache and never maps the same analysis twice, so it costs nothing. A partial analysis stops before mapping unless `--allow-partial` is given. The agent mode is part of the analysis cache key; `analyze-pdf --fresh` forces a new paid run, to measure how much results vary. With Haiku 5.5 the analyst agent cost about 1.5-2.6 cents per paper in the first runs (1.5-2.5 times the single call) and completed every run without pending quotations; the mapper agent cost under half a cent per paper. Each agent run and turn is recorded in the `agent_runs` and `agent_steps` tables (schema version 7). Tool arguments are stored in short form; page text is not copied there.
 
 ### Paper analyst with OpenAI routes (alternative)
 
@@ -100,7 +121,7 @@ Use the run ID and extractor version reported by `analyze-pdf`. These operations
 
 `vaurien_atlas.paper.Paper` assigns a UUID when created and keeps it when a record is copied with changed metadata or paths. Reading status is explicit, while analysis scope defaults to `not_analyzed`; neither implies mastery. Title, DOI, arXiv ID and source paths can be absent. Paths are references only and identifiers are not checked against external sources. The record does not detect duplicate papers or verify extraction coverage.
 
-`vaurien_atlas.storage` can initialize an empty SQLite database and save or retrieve paper records by UUID. The caller chooses the database path, creates its parent directory and closes the connection. Saving an existing ID replaces that complete record and its paths in one transaction; use a dedicated connection without unrelated pending changes. Initialization upgrades versions 1–5 to version 6. Existing topics are migrated as proposed because their review status was not recorded. No database is created until explicitly requested and the example settings are not yet read.
+`vaurien_atlas.storage` can initialize an empty SQLite database and save or retrieve paper records by UUID. The caller chooses the database path, creates its parent directory and closes the connection. Saving an existing ID replaces that complete record and its paths in one transaction; use a dedicated connection without unrelated pending changes. Initialization upgrades versions 1–7 to version 8 (version 7 adds the agent trace tables, version 8 paper metadata and the file rename log). Existing topics are migrated as proposed because their review status was not recorded. No database is created until explicitly requested and the example settings are not yet read.
 
 `vaurien_atlas.ingestion.import_pdf` registers a PDF path and SHA-256 fingerprint, without modifying or copying the original. Identical bytes reuse a paper ID even under a different name; this preserves its existing reading status and retains old paths, including paths that may have moved. A previously registered path with changed contents is rejected for manual reconciliation. The header check is not full PDF validation; different versions of the same paper are not recognized as duplicates.
 
@@ -121,7 +142,48 @@ After completing an analysis, note its run ID and extractor version printed by `
 .\.venv\Scripts\python -m vaurien_atlas.cli review-decide --db data\atlas.sqlite3 --kind relationship --id RELATIONSHIP_UUID --decision accepted
 ```
 
-Use `rejected` to reject a proposal. A topic must be accepted before a relationship to it can be accepted. A decision cannot yet be changed or edited through the CLI; inspect definitions and cited passages before deciding. For a partial analysis, mapping requires an explicit `--allow-partial` flag and uses only the source-matched subset; unverified claims are excluded. The mapper only proposes paper–topic links, not topic prerequisites or aliases, and its output is not automatically accepted. Quotes must occur in the saved analysis and on the corresponding extracted page, but human review is needed to judge meaning and topic specificity. The mapper uses the same provider routes and defaults as the analyst (Claude unless `--provider` says otherwise). Mapper calls are bounded and never re-requested automatically; only transient transport errors are retried on the Claude route. Their usage and failure records are not yet persisted or cached. No route and no biological-versus-engineering cluster quality has been evaluated with a real model.
+Use `rejected` to reject a proposal. A topic must be accepted before a relationship to it can be accepted. A decision cannot yet be changed or edited through the CLI; inspect definitions and cited passages before deciding. For a partial analysis, mapping requires an explicit `--allow-partial` flag and uses only the source-matched subset; unverified claims are excluded. The mapper only proposes paper–topic links, not topic prerequisites or aliases, and its output is not automatically accepted. Quotes must occur in the saved analysis and on the corresponding extracted page, but human review is needed to judge meaning and topic specificity. The mapper uses the same provider routes and defaults as the analyst (Claude unless `--provider` says otherwise). Mapper calls are bounded and never re-requested automatically; only transient transport errors are retried on the Claude route. The single-call mapper does not persist its usage; the mapper agent (`--agent`) records it in `agent_runs`. In the first live agent runs on four papers, killer whale and machine learning topics stayed separate and two related safe-exploration papers shared five topics; topic quality has not been evaluated beyond inspection.
+
+### Export to Obsidian
+
+```powershell
+.\.venv\Scripts\python -m vaurien_atlas.cli export-obsidian --db data\atlas.sqlite3 --vault "C:\path\to\vault" --dry-run
+.\.venv\Scripts\python -m vaurien_atlas.cli export-obsidian --db data\atlas.sqlite3 --vault "C:\path\to\vault" --include-proposed
+```
+
+The exporter writes only inside `<vault>\Vaurien Atlas\`:
+- `Home.md`, a dashboard with links to the maps, the reading queue, the topics shared by several papers and the review status;
+- `Maps\Paper map.canvas` and `Maps\Topic map.canvas`, Obsidian Canvas boards where papers (or topics) are cards in labelled clusters, joined when they share topics (or appear in the same paper);
+- `Papers\Author Year - Title.md`, one note per paper. Each opens with an "In brief" box (question, main contribution, key finding and an **Open PDF** link to the file on this computer), then lists its topics, with the passage that justifies each, and the papers it shares topics with. The full analysis follows in collapsed sections that open on click;
+- `Topics\<name>.md`, one note per topic, with its definition, papers and related topics.
+
+By default only accepted topics and links are exported; `--include-proposed` adds proposals with a visible "Unreviewed proposal" marker. Paper analyses are always labelled as generated and unreviewed. If you rearrange a map, it is kept as you left it and no longer regenerated; delete it to get a fresh one. The Open PDF links contain local file paths.
+
+Your writing is protected:
+- Generated text sits between `%% vaurien:begin ... %%` and `%% vaurien:end %%`, which are Obsidian comments. Anything you write outside those markers survives later exports; the frontmatter at the top belongs to the exporter.
+- A manifest (`.vaurien-export.json`) records the files the exporter created. A file it did not create is never overwritten.
+- A note that is no longer generated is deleted only if it is unedited since the last export.
+- Repeating an export without database changes modifies nothing. `--dry-run` writes nothing.
+
+Quotations from papers are flattened and neutralised, so text inside a PDF cannot create links, tags or markup in the vault. Back up a vault before its first export. Note names use the paper's title when known, otherwise the file name.
+
+### Titles and readable file names
+
+```powershell
+# Title, first author and year from page 1 of every paper without them (about 0.05 cents each)
+.\.venv\Scripts\python -m vaurien_atlas.cli extract-titles --db data\atlas.sqlite3
+# Correct one by hand; extraction never overwrites a manual entry
+.\.venv\Scripts\python -m vaurien_atlas.cli set-title --db data\atlas.sqlite3 --paper PAPER_UUID --title "..." --author Pitman --year 2011
+# Rename PDFs in a folder to "Author Year - Title.pdf": shows the plan only, until --apply
+.\.venv\Scripts\python -m vaurien_atlas.cli rename-pdfs --db data\atlas.sqlite3 --folder "C:\path\to\papers"
+.\.venv\Scripts\python -m vaurien_atlas.cli rename-pdfs --db data\atlas.sqlite3 --folder "C:\path\to\papers" --apply
+# Restore the original names (also a dry run until --apply)
+.\.venv\Scripts\python -m vaurien_atlas.cli rename-pdfs --db data\atlas.sqlite3 --folder "C:\path\to\papers" --undo --apply
+```
+
+A proposed title is kept only if it occurs on the first two pages; case, spacing and hyphens may differ, because pypdf often inserts spaces inside words. Author and year are kept only if they appear there too. The year is the one printed on the page, which may be an arXiv or issue year. `process-pdf` extracts the title automatically.
+
+`rename-pdfs` changes only names, inside the folder you give, never content. It renames a file only if its bytes still match the registered fingerprint, so an annotated PDF is skipped. It never overwrites an existing file, updates the database paths, and logs every rename for `--undo`. Programs that refer to files by path, such as reference managers, will lose track of renamed files.
 
 ### Example settings
 

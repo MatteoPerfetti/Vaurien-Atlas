@@ -19,15 +19,15 @@ def open_database(path: str | Path) -> sqlite3.Connection:
 
 
 def initialize_database(connection: sqlite3.Connection) -> None:
-    """Create schema version 6 or upgrade an earlier supported database.
+    """Create schema version 8 or upgrade an earlier supported database.
 
     This commits schema initialization or migration.
     """
     # Refuse unknown schemas rather than guessing how to migrate their data.
     version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version == 6:
+    if version == 8:
         return
-    if version not in (0, 1, 2, 3, 4, 5):
+    if version not in (0, 1, 2, 3, 4, 5, 6, 7):
         raise ValueError(f"unsupported database schema version: {version}")
     if version == 0 and connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
         raise ValueError("cannot initialize a nonempty unversioned database")
@@ -72,10 +72,61 @@ def initialize_database(connection: sqlite3.Connection) -> None:
             result_json TEXT, failure_type TEXT
         )""")
             connection.execute("CREATE INDEX analysis_cache_idx ON analysis_runs(cache_key, status)")
-        # Existing topics have never had an explicit review state; do not assume acceptance.
-        connection.execute("""ALTER TABLE topics ADD COLUMN review_status TEXT NOT NULL
-                           DEFAULT 'proposed' CHECK (review_status IN ('proposed', 'accepted', 'rejected'))""")
-        connection.execute("PRAGMA user_version = 6")
+        if version < 6:
+            # Existing topics have never had an explicit review state; do not assume acceptance.
+            connection.execute("""ALTER TABLE topics ADD COLUMN review_status TEXT NOT NULL
+                               DEFAULT 'proposed' CHECK (review_status IN ('proposed', 'accepted', 'rejected'))""")
+        if version < 7:
+            _create_agent_trace_schema(connection)
+        if version < 8:
+            _create_metadata_schema(connection)
+        connection.execute("PRAGMA user_version = 8")
+
+
+def _create_metadata_schema(connection: sqlite3.Connection) -> None:
+    """Create tables for readable paper metadata and an undo log of file renames.
+
+    Metadata lives apart from `papers` so its provenance is explicit: `source`
+    is "model" (extracted from page 1 and checked against its text) or "manual"
+    (set by the user, and never overwritten by a later extraction).
+    """
+    connection.execute("""CREATE TABLE paper_metadata (
+        paper_id TEXT PRIMARY KEY REFERENCES papers(id), title TEXT NOT NULL,
+        first_author TEXT, year INTEGER, source TEXT NOT NULL CHECK (source IN ('model', 'manual')),
+        updated_at TEXT NOT NULL
+    )""")
+    connection.execute("""CREATE TABLE file_renames (
+        id INTEGER PRIMARY KEY, paper_id TEXT NOT NULL REFERENCES papers(id),
+        old_path TEXT NOT NULL, new_path TEXT NOT NULL, renamed_at TEXT NOT NULL, undone_at TEXT
+    )""")
+
+
+def _create_agent_trace_schema(connection: sqlite3.Connection) -> None:
+    """Create tables that record every agent run and each of its turns.
+
+    A trace answers "what did the agent do, and what did it cost?" without
+    storing page text twice: tool arguments are kept short (see
+    agent_loop.summarize_arguments). Steps are written as they happen, so an
+    interrupted run still leaves a readable partial trace.
+    """
+    connection.execute("""CREATE TABLE agent_runs (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('analyst', 'mapper')),
+        paper_id TEXT REFERENCES papers(id), analysis_run_id TEXT,
+        model TEXT NOT NULL, instruction_version TEXT, status TEXT NOT NULL,
+        started_at TEXT NOT NULL, finished_at TEXT, duration_seconds REAL, turns INTEGER,
+        input_tokens INTEGER, output_tokens INTEGER,
+        cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
+        cost_usd REAL, error TEXT
+    )""")
+    connection.execute("""CREATE TABLE agent_steps (
+        run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        step_index INTEGER NOT NULL, stop_reason TEXT,
+        input_tokens INTEGER, output_tokens INTEGER,
+        cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
+        duration_seconds REAL, tool_calls_json TEXT NOT NULL,
+        PRIMARY KEY (run_id, step_index)
+    )""")
+    connection.execute("CREATE INDEX agent_runs_analysis_idx ON agent_runs(analysis_run_id)")
 
 
 def _create_knowledge_schema(connection: sqlite3.Connection) -> None:

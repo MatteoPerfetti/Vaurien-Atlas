@@ -6,8 +6,9 @@ baseline that later tool-using agents are compared against.
 The analyst and mapper were written against a small client shape
 (`client.responses.create(...)` returning `status`, `output_text`, `usage`).
 ClaudeClient adapts that shape to the Anthropic Messages API, so the validation,
-caching and review code stays provider-neutral. The future agents will call the
-Messages API directly, because a tool loop needs the full message structure.
+caching and review code stays provider-neutral. The agents (agent_loop.py) call
+the Messages API directly, because a tool loop needs the full message
+structure; both paths share stream_message() for error handling.
 
 Credentials are read by the SDK from ANTHROPIC_API_KEY or an `ant auth login`
 profile; this module never reads, prints or stores them.
@@ -52,8 +53,8 @@ class ClaudeResponseError(ValueError):
     """A controlled failure whose message contains only fixed API field values."""
 
 
-def create_client():
-    """Build an adapter around the Anthropic SDK client.
+def create_anthropic():
+    """Build the raw Anthropic SDK client, used directly by the agent loop.
 
     max_retries=2 retries only transient transport failures (429, 5xx, network),
     which return no answer; it never re-requests a completed analysis.
@@ -62,7 +63,47 @@ def create_client():
         import anthropic
     except ImportError as exc:
         raise ClaudeResponseError("Anthropic SDK not installed; install the claude extra") from exc
-    return ClaudeClient(anthropic.Anthropic(max_retries=2, timeout=600.0))
+    return anthropic.Anthropic(max_retries=2, timeout=600.0)
+
+
+def create_client():
+    """Build the `responses.create` adapter used by the single-call analyst and mapper."""
+    return ClaudeClient(create_anthropic())
+
+
+def stream_message(client, request: dict):
+    """Send one streamed Messages request and return the final message.
+
+    Shared by the single-call adapter and the agent loop so both report errors
+    the same way: fixed labels only, never provider messages, which could echo
+    request content. Streaming avoids HTTP timeouts on long outputs;
+    get_final_message() assembles the complete response.
+    """
+    import anthropic
+
+    try:
+        with client.beta.messages.stream(**request) as stream:
+            return stream.get_final_message()
+    except TypeError as exc:
+        # The SDK reports missing credentials as a TypeError at request time.
+        if "authentication method" in str(exc):
+            raise ClaudeResponseError("no Anthropic credentials: set ANTHROPIC_API_KEY or run `ant auth login`") from exc
+        raise
+    except anthropic.AuthenticationError as exc:
+        raise ClaudeResponseError("Anthropic credentials were rejected") from exc
+    except anthropic.APIStatusError as exc:
+        # Report only the HTTP status and the API's fixed error label, never its message.
+        error = exc.body.get("error", {}) if isinstance(exc.body, dict) else {}
+        label = error.get("type") if isinstance(error, dict) else None
+        raise ClaudeResponseError(f"Anthropic API error (HTTP {exc.status_code}, type={label})") from exc
+    except anthropic.APIConnectionError as exc:
+        raise ClaudeResponseError("could not reach the Anthropic API") from exc
+
+
+def refusal_error(message) -> ClaudeResponseError:
+    """Describe a declined request by its fixed category; the explanation is not echoed."""
+    category = getattr(getattr(message, "stop_details", None), "category", None)
+    return ClaudeResponseError(f"request declined (category={category})")
 
 
 class ClaudeClient:
@@ -78,8 +119,6 @@ class ClaudeClient:
         `store` is part of the shared client shape; the Messages API has no such
         option (retention follows the organization's settings), so it is ignored.
         """
-        import anthropic
-
         schema = text["format"]["schema"]
         settings = request_settings(model)
         request = dict(
@@ -93,31 +132,10 @@ class ClaudeClient:
         )
         if "fallbacks" in settings:
             request.update(betas=[settings["beta"]], fallbacks=settings["fallbacks"])
-        try:
-            # Streaming avoids HTTP timeouts on long outputs; get_final_message()
-            # assembles the complete response, so no event handling is needed here.
-            with self._client.beta.messages.stream(**request) as stream:
-                message = stream.get_final_message()
-        except TypeError as exc:
-            # The SDK reports missing credentials as a TypeError at request time.
-            if "authentication method" in str(exc):
-                raise ClaudeResponseError("no Anthropic credentials: set ANTHROPIC_API_KEY or run `ant auth login`") from exc
-            raise
-        except anthropic.AuthenticationError as exc:
-            raise ClaudeResponseError("Anthropic credentials were rejected") from exc
-        except anthropic.APIStatusError as exc:
-            # Report only the HTTP status and the API's fixed error label, never its message.
-            error = exc.body.get("error", {}) if isinstance(exc.body, dict) else {}
-            label = error.get("type") if isinstance(error, dict) else None
-            raise ClaudeResponseError(f"Anthropic API error (HTTP {exc.status_code}, type={label})") from exc
-        except anthropic.APIConnectionError as exc:
-            raise ClaudeResponseError("could not reach the Anthropic API") from exc
+        message = stream_message(self._client, request)
         # Check why generation stopped before trusting the content.
         if message.stop_reason == "refusal":
-            details = getattr(message, "stop_details", None)
-            category = getattr(details, "category", None)
-            # The category is a fixed label (e.g. "bio"); the explanation is not echoed.
-            raise ClaudeResponseError(f"request declined (category={category})")
+            raise refusal_error(message)
         if message.stop_reason == "max_tokens":
             raise ClaudeResponseError("response reached max_tokens before the JSON was complete")
         if message.stop_reason != "end_turn":

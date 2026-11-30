@@ -25,12 +25,26 @@ PRICES_USD_PER_MTOK = {
 }
 
 
+# Prompt caching multipliers on the base input price: reads cost about 0.1x and
+# 5-minute cache writes 1.25x. `input_tokens` already excludes both, so the total
+# prompt size is input + cache read + cache write.
+CACHE_READ_MULTIPLIER = 0.1
+CACHE_WRITE_MULTIPLIER = 1.25
+
+
 def estimate_cost(model: str | None, usage: dict | None) -> float | None:
-    """Estimate one run's cost; unknown prices or token counts stay None."""
+    """Estimate one run's cost; unknown prices or token counts stay None.
+
+    Cache fields are optional because single-call runs never use the cache.
+    """
     price = PRICES_USD_PER_MTOK.get(model or "")
     if not price or not usage or usage.get("input_tokens") is None or usage.get("output_tokens") is None:
         return None
-    return (usage["input_tokens"] * price["input"] + usage["output_tokens"] * price["output"]) / 1_000_000
+    cache_read = usage.get("cache_read_input_tokens") or 0
+    cache_write = usage.get("cache_creation_input_tokens") or 0
+    prompt = (usage["input_tokens"] + cache_read * CACHE_READ_MULTIPLIER
+              + cache_write * CACHE_WRITE_MULTIPLIER) * price["input"]
+    return (prompt + usage["output_tokens"] * price["output"]) / 1_000_000
 
 
 def _round(value: float | None) -> float | None:
@@ -72,7 +86,11 @@ def summarize_runs(connection: sqlite3.Connection) -> list[dict]:
             analysis = result["analysis"]
             unverified = result.get("unverified_claims", [])
             usage = result.get("usage")
+            agent = result.get("agent") or {}
             entry.update({
+                "mode": result.get("mode", "single"),
+                "agent_status": agent.get("status"),
+                "agent_turns": agent.get("turns"),
                 "provider": result.get("provider"),
                 "served_model": result.get("served_model"),
                 "analysis_status": result.get("analysis_status"),
@@ -85,6 +103,8 @@ def summarize_runs(connection: sqlite3.Connection) -> list[dict]:
                                       else len(item["claim"]["evidence"]) for item in unverified),
                 "input_tokens": (usage or {}).get("input_tokens"),
                 "output_tokens": (usage or {}).get("output_tokens"),
+                "cache_read_input_tokens": (usage or {}).get("cache_read_input_tokens"),
+                "cache_creation_input_tokens": (usage or {}).get("cache_creation_input_tokens"),
                 "estimated_cost_usd": _round(estimate_cost(result.get("served_model") or model, usage)),
             })
         summaries.append(entry)
