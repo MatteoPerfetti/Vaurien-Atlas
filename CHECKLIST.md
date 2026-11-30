@@ -42,6 +42,8 @@
 
   Observations: all 5 pending quotations across two SWA runs are verbatim text cited on an adjacent page (1 vs 2, 10 vs 9); none were invented. The repair step cannot fix this because it only searches the cited page. Two runs on the same paper produced 38 and 25 claims, so evaluations need several runs per paper. Output tokens (including thinking) are about 70% of the cost. Earlier OpenAI run on SWA for reference: 24 claims matched, 6 pending.
 
+- Phase 1, step 1: added the analyst agent's tools (`agent_tools.py`): `get_page`, `search_text`, `verify_quote` and `submit_analysis`, with strict schemas. `verify_quote` reports `wrong_page` with the pages where a quotation does occur, plus `case_mismatch`, `ambiguous` and `not_found` hints. `submit_analysis` uses the phase 0 validation and refuses until every citation verifies. Offline tests only; applied to the three pending quotations of the second SWA run, all were reported as `wrong_page`, found on page 2. The agent loop is not written yet.
+
 ## Decisions
 
 - Build one local Python application; SQLite is the structured source of truth.
