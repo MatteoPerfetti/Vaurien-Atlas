@@ -57,6 +57,12 @@ class ExtractionTests(unittest.TestCase):
             with self.assertRaises(ExtractionError):
                 extract_pdf(self.conn, self.path, self.registration.sha256)
 
+    def test_surrogate_halves_are_repaired_so_the_page_can_be_stored(self):
+        # Seen live: pypdf returned the math letter U+1D465 as two separate surrogate halves.
+        with self.fake([Page("x = 𝑥 and a lone \ud835 half")]):
+            result = extract_pdf(self.conn, self.path, self.registration.sha256)
+        self.assertEqual(result.pages[0], "x = \U0001d465 and a lone � half")
+
     def test_failure_does_not_cache_partial_results(self):
         with self.fake([Page("text"), Page(RuntimeError("broken"))]):
             with self.assertRaises(ExtractionError):

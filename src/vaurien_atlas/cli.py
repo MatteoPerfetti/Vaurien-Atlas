@@ -11,6 +11,7 @@ import os
 import sqlite3
 import sys
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -69,6 +70,22 @@ def _describe_failure(exc: Exception) -> str:
     return type(exc).__name__
 
 
+LOG_MAX_BYTES = 1_000_000
+
+
+def redirect_output_to_log(path: Path) -> None:
+    """Append stdout and stderr to `path`, keeping one previous file once it passes ~1 MB.
+
+    The watcher started at log-in runs under pythonw, which has no console, so
+    without this its progress and errors would be lost.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.stat().st_size > LOG_MAX_BYTES:
+        path.replace(path.with_suffix(path.suffix + ".old"))
+    stream = open(path, "a", encoding="utf-8", buffering=1)  # line-buffered: readable while running
+    sys.stdout = sys.stderr = stream
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse a manual import or analysis command and report its result."""
     # Define arguments for each operation; neither command watches folders.
@@ -99,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
     review.add_argument("--accept", default="", help="comma-separated IDs (the short IDs shown by review-list)")
     review.add_argument("--reject", default="", help="comma-separated IDs")
     review.add_argument("--with-links", action="store_true", help="apply a topic's decision to its proposed links too")
+    review.add_argument("--reject-all-proposed", action="store_true",
+                        help="archive every pending topic and link (kept in the database as rejected)")
     review.add_argument("--kind", choices=("topic", "relationship"), help="single decision: item kind")
     review.add_argument("--id", help="single decision: full UUID")
     review.add_argument("--decision", choices=("accepted", "rejected"), help="single decision: outcome")
@@ -155,10 +174,28 @@ def main(argv: list[str] | None = None) -> int:
     process.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
     process.add_argument("--max-cost", type=float, help="cost ceiling in USD for both agents together (default 0.20)")
     process.add_argument("--allow-partial", action="store_true", help="map a partial analysis's source-matched claims")
+    process.add_argument("--with-mapper", action="store_true",
+                         help="also run the topic mapper agent (topics normally come from OpenAlex)")
     titles = sub.add_parser("extract-titles", help="read title, first author and year from page 1 (one small model call per paper)")
     titles.add_argument("--db")
     titles.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
     titles.add_argument("--force", action="store_true", help="re-extract papers that already have model metadata")
+    for name, text in (("update", "process new papers in the read / to-read folders, then refresh OpenAlex and the vault"),
+                       ("watch", "watch the read / to-read folders and run update after every change (Ctrl+C to stop)")):
+        command_parser = sub.add_parser(name, help=text)
+        command_parser.add_argument("--db")
+        command_parser.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
+        command_parser.add_argument("--no-analysis", action="store_true", help="free steps only, no analyst agent")
+        command_parser.add_argument("--max-cost", type=float, help="ceiling in USD for one update (default 1.00)")
+        command_parser.add_argument("--monthly-max", type=float, help="ceiling in USD per calendar month (default 3.00)")
+        if name == "update":
+            command_parser.add_argument("--dry-run", action="store_true", help="list what would be processed")
+        else:
+            command_parser.add_argument("--interval", type=float, default=30.0, help="seconds between checks")
+            command_parser.add_argument("--log", help="append output to this file (for running hidden at log-in)")
+    link = sub.add_parser("link-openalex", help="match papers on OpenAlex and import their topics and keywords")
+    link.add_argument("--db")
+    link.add_argument("--force", action="store_true", help="look up papers already linked again")
     set_title = sub.add_parser("set-title", help="set a paper's title, first author and year by hand (local only)")
     set_title.add_argument("--db")
     set_title.add_argument("--paper", required=True, help="paper UUID")
@@ -221,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
                 report = process_pdf(connection, args.pdf, status=ReadingStatus(args.status),
                                      model=args.model or CLAUDE_DEFAULT_MODEL, client_factory=create_anthropic,
                                      max_cost_usd=args.max_cost or DEFAULT_MAX_COST_PER_PAPER_USD,
-                                     allow_partial=args.allow_partial)
+                                     allow_partial=args.allow_partial, with_mapper=args.with_mapper)
                 print(f"Paper: {report.paper_id}")
                 for step in report.steps:
                     details = ", ".join(f"{k}={v}" for k, v in step.items() if k not in ("step", "status"))
@@ -233,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
                 if report.stopped_at == "review":
                     print(f"Next: review-list --db {args.db}, then review-decide for each proposal.")
                     return 0
-                return 2
+                return 0 if report.stopped_at == "done" else 2
             if args.command == "extract-titles":
                 from vaurien_atlas.claude_provider import create_client
                 from vaurien_atlas.paper_metadata import extract_missing
@@ -245,6 +282,78 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{entry['paper']}: {entry['status']}: {detail}{cost}")
                 if not report:
                     print("Every paper with extracted text already has a title.")
+                return 0
+            if args.command in ("update", "watch"):
+                from vaurien_atlas.updater import (DEFAULT_MONTHLY_MAX_USD, DEFAULT_UPDATE_MAX_USD, monthly_spend,
+                                                   plan_update, run_update, watch)
+                read, queued = args.settings.get("read_papers"), args.settings.get("queued_papers")
+                if not read or not queued:
+                    raise ValueError("set read_papers and queued_papers in settings.local.toml")
+                if args.command == "update" and args.dry_run:
+                    items = plan_update(connection, {"read": Path(read), "queued": Path(queued)})
+                    for item in items:
+                        if item["state"] != "done":
+                            print(f"{item['state']}: {Path(item['path']).name}")
+                    todo = sum(1 for i in items if i["state"] in ("new", "not_analyzed"))
+                    print(f"{todo} to process, {sum(1 for i in items if i['state'] == 'done')} already done. "
+                          f"Spent this month: ${monthly_spend(connection):.4f}.")
+                    return 0
+                from vaurien_atlas.claude_provider import create_anthropic
+
+                def update_once():
+                    report = run_update(connection, read_folder=read, queued_folder=queued,
+                                        model=args.model or CLAUDE_DEFAULT_MODEL, client_factory=create_anthropic,
+                                        analyze=not args.no_analysis,
+                                        max_update_usd=args.max_cost or DEFAULT_UPDATE_MAX_USD,
+                                        max_monthly_usd=args.monthly_max or DEFAULT_MONTHLY_MAX_USD,
+                                        vault=args.settings.get("export_vault"))
+                    for entry in report["processed"]:
+                        outcome = (entry["reason"] if entry["stopped_at"] != "done"
+                                   else "no analysis (paused or disabled)" if entry["reason"] == "analysis skipped on request"
+                                   else "ok")
+                        print(f"  {Path(entry['path']).name}: {outcome} (${entry['cost_usd']:.4f})"
+                              + (f" — {entry['topics']}" if entry["topics"] else ""))
+                    for entry in report["skipped"]:
+                        print(f"  skipped {Path(entry['path']).name}: {entry['reason']}")
+                    print(f"Update done: {len(report['processed'])} processed, cost ${report['cost_usd']:.4f}"
+                          + (f"; vault {report['vault']}" if "vault" in report else ""))
+                    return report
+
+                if args.command == "update":
+                    update_once()
+                    return 0
+                if args.log:
+                    # Started hidden (pythonw) there is no console: send all output to a log file.
+                    redirect_output_to_log(Path(args.log))
+
+                def timed_update():
+                    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] update")
+                    try:
+                        return update_once()
+                    except Exception as exc:  # noqa: BLE001 - keep watching; the next change retries
+                        # Discard any half-written change, so the next update starts clean.
+                        connection.rollback()
+                        print(f"Update failed: {_describe_failure(exc)}")
+                print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] watching {read} and {queued} "
+                      f"every {args.interval:g}s. Press Ctrl+C to stop.")
+                try:
+                    watch(timed_update, [Path(read), Path(queued)], interval=args.interval)
+                except KeyboardInterrupt:
+                    print("Stopped watching.")
+                return 0
+            if args.command == "link-openalex":
+                from vaurien_atlas.openalex import link_all
+                from vaurien_atlas.paper_metadata import display_name, get_metadata
+                report = link_all(connection, force=args.force)
+                for entry in report:
+                    name = display_name(get_metadata(connection, entry["paper"])) or entry["paper"]
+                    if entry["status"] == "linked":
+                        print(f"linked ({entry['matched_by']}): {name} -> {entry['work']}\n"
+                              f"    topics: {'; '.join(entry['topics'])}")
+                    else:
+                        print(f"{entry['status']}: {name} ({entry['reason']})")
+                if not report:
+                    print("Every paper is already linked to OpenAlex.")
                 return 0
             if args.command == "set-title":
                 from vaurien_atlas.library import resolve_id
@@ -373,7 +482,13 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.command == "review-decide":
                 from vaurien_atlas.knowledge import ReviewStatus
-                from vaurien_atlas.review import decide, decide_many
+                from vaurien_atlas.review import decide, decide_many, reject_all_proposed
+                if args.reject_all_proposed:
+                    if args.kind or args.id or args.decision or args.accept or args.reject:
+                        raise ValueError("--reject-all-proposed cannot be combined with other decisions")
+                    topics, links = reject_all_proposed(connection)
+                    print(f"Archived {topics} proposed topics and {links} proposed links as rejected.")
+                    return 0
                 if args.kind or args.id or args.decision:
                     if not (args.kind and args.id and args.decision) or args.accept or args.reject:
                         raise ValueError("a single decision needs --kind, --id and --decision, and nothing else")

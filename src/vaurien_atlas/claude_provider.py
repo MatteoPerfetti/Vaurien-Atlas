@@ -98,6 +98,12 @@ def stream_message(client, request: dict):
         raise ClaudeResponseError(f"Anthropic API error (HTTP {exc.status_code}, type={label})") from exc
     except anthropic.APIConnectionError as exc:
         raise ClaudeResponseError("could not reach the Anthropic API") from exc
+    except Exception as exc:
+        # A network failure while the stream is being read (e.g. httpx's ReadError)
+        # is not wrapped by the SDK; report it as a controlled, retryable error.
+        if type(exc).__module__.split(".")[0] in ("httpx", "httpx2", "httpcore", "ssl"):
+            raise ClaudeResponseError("connection interrupted while receiving the response") from exc
+        raise
 
 
 def refusal_error(message) -> ClaudeResponseError:

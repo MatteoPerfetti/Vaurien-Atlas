@@ -50,6 +50,23 @@ def full_script(analyst_page=2):
             turn("tool_use", [tool_use("submit_proposals", mapper, "m")])]
 
 
+WORK = {"id": "https://openalex.org/W1", "display_name": "Stochastic Weight Averaging improves generalization",
+        "publication_year": 2018, "doi": None, "authorships": [], "keywords": [{"display_name": "SGD", "score": 0.5}],
+        "topics": [{"id": "https://openalex.org/T1", "display_name": "Stochastic Gradient Optimization Techniques",
+                    "score": 0.98, "domain": {"id": "https://openalex.org/domains/3", "display_name": "Physical Sciences"},
+                    "field": {"id": "https://openalex.org/fields/17", "display_name": "Computer Science"},
+                    "subfield": {"id": "https://openalex.org/subfields/1702", "display_name": "Artificial Intelligence"}}]}
+
+
+def fake_openalex(url):
+    """Answer the three kinds of request the pipeline makes, without the network."""
+    if "/works?search=" in url:
+        return {"results": [WORK]}
+    if "/topics/" in url:
+        return {"description": "Optimisation of models with stochastic gradients."}
+    return None
+
+
 def fake_pypdf():
     page = lambda text: types.SimpleNamespace(extract_text=lambda: text)
     reader = lambda stream: types.SimpleNamespace(is_encrypted=False, pages=[page(t) for t in PAGES])
@@ -69,7 +86,7 @@ class PipelineTests(unittest.TestCase):
     def process(self, factory, **options):
         with fake_pypdf():
             return process_pdf(self.conn, str(self.pdf), status=ReadingStatus.QUEUED, model="claude-haiku-5-5",
-                               client_factory=factory, **options)
+                               client_factory=factory, openalex_get=fake_openalex, **options)
 
     def test_full_run_then_everything_cached(self):
         calls = []
@@ -77,16 +94,18 @@ class PipelineTests(unittest.TestCase):
         def factory():
             calls.append(1)
             return ScriptedClient(full_script())
-        report = self.process(factory)
-        self.assertEqual([s["step"] for s in report.steps], ["import", "extract", "metadata", "analyst", "mapper"])
+        report = self.process(factory, with_mapper=True)
+        self.assertEqual([s["step"] for s in report.steps],
+                         ["import", "extract", "metadata", "openalex", "analyst", "mapper"])
         self.assertEqual(report.steps[2]["name"], "Stochastic Weight Averaging improves generalization")
-        self.assertEqual((report.stopped_at, report.steps[4]["status"]), ("review", "staged"))
-        self.assertEqual(len(list_proposals(self.conn)["relationships"]), 1)
+        self.assertEqual(report.steps[3]["topics"], "Stochastic Gradient Optimization Techniques")
+        self.assertEqual((report.stopped_at, report.steps[5]["status"]), ("review", "staged"))
+        self.assertEqual(len(list_proposals(self.conn)["relationships"]), 1)  # OpenAlex links are accepted
         self.assertEqual(len(calls), 1)  # one client shared by both agents
-        # Second run: no model call, nothing staged twice, no cost.
-        again = self.process(factory)
+        # Second run: no model call, nothing linked or staged twice, no cost.
+        again = self.process(factory, with_mapper=True)
         self.assertEqual([s["status"] for s in again.steps],
-                         ["duplicate", "cached", "known", "cached", "already_mapped"])
+                         ["duplicate", "cached", "known", "known", "cached", "already_mapped"])
         self.assertEqual((len(calls), again.cost_usd), (1, 0.0))
         self.assertEqual(len(list_proposals(self.conn)["relationships"]), 1)
 
@@ -103,18 +122,22 @@ class PipelineTests(unittest.TestCase):
         text = types.SimpleNamespace(type="text", text="no")
         report = self.process(lambda: ScriptedClient([metadata_turn(), turn("end_turn", [text]),
                                                       turn("end_turn", [text])]))
-        self.assertEqual((report.stopped_at, report.steps[-1]["error"]), ("analyst", "AgentRunError"))
+        self.assertEqual(report.stopped_at, "analyst")
+        self.assertTrue(report.steps[-1]["error"].startswith("AgentRunError: agent ended without"))
+        self.assertFalse(report.steps[-1]["model_failure"])  # the model answered; not an outage
 
     def test_process_pdf_command(self):
         db = str(Path(self.directory.name) / "cli.sqlite3")
         out = io.StringIO()
         with fake_pypdf(), patch("vaurien_atlas.claude_provider.create_anthropic",
-                                 return_value=ScriptedClient(full_script())), contextlib.redirect_stdout(out):
+                                 return_value=ScriptedClient(full_script())), \
+                patch("vaurien_atlas.openalex.http_get", fake_openalex), contextlib.redirect_stdout(out):
             self.assertEqual(main(["process-pdf", str(self.pdf), "--db", db, "--status", "queued"]), 0)
         text = out.getvalue()
-        self.assertIn("mapper: staged", text)
-        self.assertIn("Stopped at review", text)
-        self.assertIn("review-list", text)
+        # By default topics come from OpenAlex and the mapper does not run.
+        self.assertIn("openalex: linked", text)
+        self.assertNotIn("mapper", text)
+        self.assertIn("Stopped at done", text)
 
 
 if __name__ == "__main__":

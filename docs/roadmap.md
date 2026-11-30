@@ -53,6 +53,15 @@ duplicate Pitman record is merged.
 More papers also make the topic map and every later measurement meaningful.
 Done when every readable paper has a title, an analysis and proposed topics.
 
+## Step 2b. Fill the gaps in OpenAlex topics (after step 2; about $0.10)
+
+Topics now come from OpenAlex (see CHECKLIST). Once the whole library is
+linked, list the papers whose only topic is broad (for example "Marine animal
+studies overview") and the OpenAlex keywords shared by several papers. Then let
+the mapper agent propose extra topics only there, anchored on keywords and
+attached under the matching OpenAlex subfield, for review. Measure the result
+against a small gold set of expected topics written by the user.
+
 ## Step 3. Better connections between papers (about $0.10 to $0.50)
 
 1. **Citation links (deterministic, free).** Parse each paper's reference

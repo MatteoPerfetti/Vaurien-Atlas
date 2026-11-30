@@ -1,6 +1,9 @@
 """Deterministic orchestrator: one PDF from import to proposals awaiting review.
 
-    import -> extract -> title -> analyst agent -> mapper agent -> stop for human review
+    import -> extract -> title -> OpenAlex topics -> analyst agent [-> mapper agent] -> done
+
+The mapper agent runs only with `with_mapper=True`: topics now come from
+OpenAlex's classification, and the mapper is kept for filling its gaps later.
 
 Why the orchestrator is plain code and not another agent: the order of these
 steps never changes, so letting a model decide "now run the mapper" would add
@@ -71,7 +74,8 @@ def _already_mapped(connection: sqlite3.Connection, analysis_run_id: str) -> boo
 
 def process_pdf(connection: sqlite3.Connection, pdf: str, *, status: ReadingStatus, model: str,
                 client_factory: Callable[[], Any], max_cost_usd: float = DEFAULT_MAX_COST_PER_PAPER_USD,
-                allow_partial: bool = False) -> PipelineReport:
+                allow_partial: bool = False, with_mapper: bool = False, analyze: bool = True,
+                openalex_get: Callable[[str], dict | None] | None = None) -> PipelineReport:
     """Run every step for one PDF and return a report; model failures stop the run, not the program."""
     from .analyst_agent import DEFAULT_MAX_COST_USD as ANALYST_MAX_COST
     from .mapper_agent import DEFAULT_MAX_COST_USD as MAPPER_MAX_COST
@@ -95,10 +99,26 @@ def process_pdf(connection: sqlite3.Connection, pdf: str, *, status: ReadingStat
     report.add("import", "duplicate" if registration.is_duplicate else "new")
 
     # 2. Extract: cached per fingerprint and extractor version.
+    from .openalex import OpenAlexError, http_get, link_all
+
+    def link_openalex() -> None:
+        # Free and deterministic; also works without text (DOI or arXiv ID in the file name).
+        try:
+            linked = link_all(connection, openalex_get or http_get, paper_ids=[str(registration.paper_id)])
+        except OpenAlexError as exc:
+            linked = [{"status": "failed", "reason": str(exc)}]
+        if not linked:
+            report.add("openalex", "known")
+        elif linked[0]["status"] == "linked":
+            report.add("openalex", "linked", topics="; ".join(linked[0]["topics"]))
+        else:
+            report.add("openalex", linked[0]["status"], reason=linked[0]["reason"])
+
     try:
         extraction = extract_pdf(connection, registration.path, registration.sha256)
     except ExtractionError as exc:
         report.add("extract", "failed")
+        link_openalex()  # the paper can still get a title and topics from OpenAlex
         return report.stop("extract", str(exc))
     report.add("extract", "cached" if extraction.cached else "extracted", pages=len(extraction.pages))
 
@@ -114,6 +134,11 @@ def process_pdf(connection: sqlite3.Connection, pdf: str, *, status: ReadingStat
     else:
         report.add("metadata", "known")
 
+    # 2c. Topics from OpenAlex (free, deterministic, accepted). Not fatal if unreachable.
+    link_openalex()
+    if not analyze:
+        return report.stop("done", "analysis skipped on request")
+
     # 3. Analyst agent: a cached analysis is reused at no cost.
     try:
         run_id, result, cached = run_analysis(
@@ -123,8 +148,13 @@ def process_pdf(connection: sqlite3.Connection, pdf: str, *, status: ReadingStat
             provider="anthropic-api", max_output_tokens=32_000, mode="agent",
             max_cost_usd=min(ANALYST_MAX_COST, max_cost_usd))
     except Exception as exc:
-        report.add("analyst", "failed", error=type(exc).__name__)
-        return report.stop("analyst", "analysis failed; see analysis-stats and agent-trace")
+        from .claude_provider import ClaudeResponseError
+        # Controlled errors carry safe, useful messages; others are named by class only.
+        detail = f"{type(exc).__name__}: {exc}" if isinstance(exc, (ClaudeResponseError, ValueError)) \
+            else type(exc).__name__
+        report.add("analyst", "failed", error=detail,
+                   model_failure=isinstance(exc, ClaudeResponseError))
+        return report.stop("analyst", f"analysis failed ({detail}); see agent-trace")
     report.analysis_run_id = str(run_id)
     analyst_cost = 0.0 if cached else ((result.get("agent") or {}).get("cost_usd") or 0.0)
     report.add("analyst", "cached" if cached else result.get("analysis_status", "unknown"),
@@ -132,7 +162,10 @@ def process_pdf(connection: sqlite3.Connection, pdf: str, *, status: ReadingStat
     if result.get("analysis_status") == "partial" and not allow_partial:
         return report.stop("analyst", "analysis is partial; review evidence or rerun with --allow-partial")
 
-    # 4. Mapper agent, once per analysis run, within what is left of the budget.
+    # 4. Mapper agent, only on request: topics now come from OpenAlex, and the mapper
+    # will later fill gaps in that vocabulary rather than invent topics per paper.
+    if not with_mapper:
+        return report.stop("done", "analysis and OpenAlex topics saved; nothing awaits review")
     if _already_mapped(connection, str(run_id)):
         report.add("mapper", "already_mapped")
     else:

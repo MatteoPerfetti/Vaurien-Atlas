@@ -12,8 +12,10 @@ SQLite stays the source of truth; the vault is a readable view of it:
 A paper note opens with an "In brief" box (question, main contribution, key
 finding, an "Open PDF" link), then its topics and the papers it shares topics
 with; the long analysis sections are collapsed callouts that open on click.
-A topic note lists its papers (with the passage that justifies each link) and
-the topics that appear in the same papers.
+A topic note opens with its papers (note, PDF link, read or not, and the
+passage that justifies each link), then its definition and the topics that
+appear in the same papers; broader levels (field, subfield) list the papers of
+every topic below them. Topic-map cards show only that paper list.
 
 Safety rules, because the vault holds personal writing:
 - Everything is written inside one folder, `<vault>/Vaurien Atlas/`. Paths are
@@ -137,6 +139,19 @@ def _page(location: str) -> str:
     return location.removeprefix("page ").strip()
 
 
+def _evidence(quote: str, location: str) -> str:
+    """How a link is justified: a quotation with its page, or the OpenAlex assignment."""
+    if location.startswith("openalex"):
+        return f"*{inline(quote)}*"  # e.g. "Assigned by OpenAlex with score 0.98"
+    return f"\"{inline(quote)}\" (p. {inline(_page(location))})"
+
+
+def keyword_tag(keyword: str) -> str:
+    """An Obsidian tag for a keyword: lower case, letters and digits joined by hyphens."""
+    slug = re.sub(r"[^a-z0-9]+", "-", keyword.casefold()).strip("-")
+    return f"kw/{slug}" if slug else ""
+
+
 def _plural(count: int, word: str) -> str:
     return f"{count} {word}" + ("" if count == 1 else "s")
 
@@ -157,6 +172,8 @@ class _Paper:
     pdf_uri: str | None
     metadata: dict | None
     analysis: dict | None = None
+    openalex_id: str | None = None
+    keywords: list[str] = field(default_factory=list)
     path: str = ""
 
     @property
@@ -174,7 +191,15 @@ class _Topic:
     definition: str
     status: str
     aliases: list[str]
+    source: str | None = None       # "openalex", or None for topics proposed by our mapper
+    external_id: str | None = None  # e.g. T10001, or subfields/1702
+    level: str = "topic"            # domain, field, subfield or topic
+    parent_id: str | None = None
     path: str = ""
+
+    @property
+    def url(self) -> str | None:
+        return f"https://openalex.org/{self.external_id}" if self.source == "openalex" else None
 
 
 @dataclass
@@ -266,11 +291,15 @@ def _collect(connection: sqlite3.Connection, include_proposed: bool) -> _Library
     statuses = ("accepted", "proposed") if include_proposed else ("accepted",)
     marks = ",".join("?" * len(statuses))
     topics = {}
-    for topic_id, name, definition, status in connection.execute(
-            f"SELECT id, name, definition, review_status FROM topics WHERE review_status IN ({marks})", statuses):
+    for topic_id, name, definition, status, source, external_id, level, parent in connection.execute(
+            f"""SELECT t.id, t.name, t.definition, t.review_status, s.source, s.external_id, s.level,
+                       s.parent_topic_id
+                FROM topics t LEFT JOIN topic_sources s ON s.topic_id=t.id
+                WHERE t.review_status IN ({marks})""", statuses):
         aliases = [a for (a,) in connection.execute(
             "SELECT alias FROM topic_aliases WHERE topic_id=? ORDER BY position", (topic_id,))]
-        topics[topic_id] = _Topic(topic_id, name, definition, status, aliases)
+        topics[topic_id] = _Topic(topic_id, name, definition, status, aliases, source, external_id,
+                                  level or "topic", parent)
     links = []
     for paper_id, topic_id, status, passage, location in connection.execute(f"""
             SELECT r.paper_source, r.target, r.review_status, e.passage, e.location FROM relationships r
@@ -289,7 +318,11 @@ def _collect(connection: sqlite3.Connection, include_proposed: bool) -> _Library
         metadata = get_metadata(connection, paper_id)
         name = (display_name(metadata) or title
                 or (Path(source_file).stem if source_file else f"Paper {paper_id[:8]}"))
-        papers[paper_id] = _Paper(paper_id, name, reading_status, source_file, pdf_uri, metadata, analysis)
+        work = connection.execute("SELECT external_id, keywords_json FROM external_works WHERE paper_id=?",
+                                  (paper_id,)).fetchone()
+        papers[paper_id] = _Paper(paper_id, name, reading_status, source_file, pdf_uri, metadata, analysis,
+                                  work[0] if work else None,
+                                  [k["name"] for k in json.loads(work[1])] if work else [])
     links = [link for link in links if link.paper_id in papers]
     pending = (connection.execute("SELECT COUNT(*) FROM topics WHERE review_status='proposed'").fetchone()[0],
                connection.execute("SELECT COUNT(*) FROM relationships WHERE review_status='proposed'").fetchone()[0])
@@ -327,8 +360,12 @@ def _paper_note(paper: _Paper, lib: _Library) -> tuple[dict, str]:
     meta = paper.metadata or {}
     front = {"vaurien_id": paper.id, "vaurien_type": "paper", "reading_status": paper.reading_status,
              "analysis_status": analysis.get("analysis_status") if analysis else "not_analyzed",
-             # The second tag drives the graph colours (see apply_graph_colors).
-             "tags": ["vaurien/paper", f"vaurien/{reading_group(paper.reading_status)}"]}
+             # The second tag drives the graph colours (see apply_graph_colors); keyword
+             # tags let the user filter papers by OpenAlex keyword in search or the graph.
+             "tags": ["vaurien/paper", f"vaurien/{reading_group(paper.reading_status)}"]
+                     + sorted({t for t in map(keyword_tag, paper.keywords) if t})}
+    if paper.openalex_id:
+        front["openalex"] = f"https://openalex.org/{paper.openalex_id}"
     for key in ("title", "first_author", "year"):
         if meta.get(key):
             front[key] = meta[key]
@@ -347,8 +384,11 @@ def _paper_note(paper: _Paper, lib: _Library) -> tuple[dict, str]:
         text = _first_claim(analysis, section)
         if text:
             brief.append(f"**{label}:** {text}")
+    if paper.keywords:
+        brief.append("**Keywords (OpenAlex):** " + " · ".join(inline(k) for k in paper.keywords))
     brief.append(f"**Reading status:** {paper.reading_status} · **Topics:** {len(paper_topics)} · "
-                 f"**Linked papers:** {len(related)}")
+                 f"**Linked papers:** {len(related)}"
+                 + (f" · [OpenAlex](https://openalex.org/{paper.openalex_id})" if paper.openalex_id else ""))
     brief.append(f"[Open PDF]({paper.pdf_uri})" if paper.pdf_uri else
                  "PDF not found at its recorded location (moved or renamed outside Vaurien Atlas).")
     lines += _callout("abstract", "In brief", brief) + [""]
@@ -366,8 +406,7 @@ def _paper_note(paper: _Paper, lib: _Library) -> tuple[dict, str]:
         topic = lib.topics[topic_id]
         link = next(l for l in lib.links if l.paper_id == paper.id and l.topic_id == topic_id)
         flag = " *(unreviewed proposal)*" if "proposed" in (link.status, topic.status) else ""
-        lines.append(f"- {_wikilink(topic.path, topic.name)}{flag} — \"{inline(link.quote)}\" "
-                     f"(p. {inline(_page(link.location))})")
+        lines.append(f"- {_wikilink(topic.path, topic.name)}{flag} — {_evidence(link.quote, link.location)}")
 
     lines += ["", "## Linked papers"]
     if not related:
@@ -398,26 +437,65 @@ def _paper_note(paper: _Paper, lib: _Library) -> tuple[dict, str]:
     return front, "\n".join(lines)
 
 
+def _paper_entry(paper: _Paper, suffix: str = "") -> str:
+    """One clickable line of a topic's paper list: the note, the PDF, and whether it was read."""
+    pdf = f" · [PDF]({paper.pdf_uri})" if paper.pdf_uri else ""
+    state = "read" if reading_group(paper.reading_status) == "read" else "to read"
+    return f"- {_wikilink(paper.path, paper.name)}{pdf} · *{state}*{suffix}"
+
+
 def _topic_note(topic: _Topic, lib: _Library) -> tuple[dict, str]:
     front = {"vaurien_id": topic.id, "vaurien_type": "topic", "review_status": topic.status,
-             "aliases": topic.aliases, "tags": ["vaurien/topic"]}
-    papers = sorted(lib.papers_of(topic.id), key=lambda p: lib.papers[p].name.casefold())
+             "source": topic.source or "vaurien-mapper", "level": topic.level,
+             "aliases": topic.aliases, "tags": ["vaurien/topic", f"vaurien/level/{topic.level}"]}
+    if topic.url:
+        front["openalex"] = topic.url
+    narrower = sorted((t for t in lib.topics.values() if t.parent_id == topic.id), key=lambda t: t.name.casefold())
+    # Domains, fields and subfields hold no papers themselves: they list the papers of
+    # every topic below them, so clicking any node of the hierarchy shows its papers.
+    below, stack = set(), [topic.id]
+    while stack:
+        current = stack.pop()
+        below.add(current)
+        stack += [t.id for t in lib.topics.values() if t.parent_id == current]
+    papers = sorted({p for t in below for p in lib.papers_of(t)}, key=lambda p: lib.papers[p].name.casefold())
     lines = [f"# {inline(topic.name)}", ""]
     if topic.status == "proposed":
         lines += _callout("warning", "Unreviewed proposal", [
             "Proposed by the topic mapper and not yet reviewed. Accept or reject it with `review-decide`; "
             "the next export updates this note."]) + [""]
-    summary = [inline(topic.definition), "", f"**Papers:** {len(papers)}"
-               + (f" · **Also known as:** {inline(', '.join(topic.aliases))}" if topic.aliases else "")]
-    lines += _callout("abstract", "Definition", summary) + ["", "## Papers"]
+    # The paper list comes first: it is what you want when you click a topic in the graph or
+    # on the topic map (whose cards show only this section, see _topic_map).
+    lines.append("## Papers")
     if not papers:
         lines.append("- none yet")
     for paper_id in papers:
         paper = lib.papers[paper_id]
-        link = next(l for l in lib.links if l.paper_id == paper_id and l.topic_id == topic.id)
-        flag = " *(unreviewed link)*" if link.status == "proposed" else ""
-        lines.append(f"- {_wikilink(paper.path, paper.name)}{flag} — \"{inline(link.quote)}\" "
-                     f"(p. {inline(_page(link.location))})")
+        link = next((l for l in lib.links if l.paper_id == paper_id and l.topic_id == topic.id), None)
+        if link is None:  # reached through a narrower topic
+            lines.append(_paper_entry(paper))
+        else:
+            flag = " *(unreviewed link)*" if link.status == "proposed" else ""
+            lines.append(_paper_entry(paper, f"{flag} — {_evidence(link.quote, link.location)}"))
+    lines.append("")
+    # Breadcrumb from the broadest level down, so the topic's place in the hierarchy is visible.
+    chain, parent = [], lib.topics.get(topic.parent_id or "")
+    while parent:
+        chain.insert(0, _wikilink(parent.path, parent.name))
+        parent = lib.topics.get(parent.parent_id or "")
+    origin = (f"OpenAlex {topic.level} [{topic.external_id}]({topic.url}), imported and accepted automatically"
+              if topic.source == "openalex" else "proposed by the Vaurien Atlas topic mapper")
+    summary = [inline(topic.definition), "", f"**Source:** {origin}"]
+    if chain:
+        summary.append("**Within:** " + " › ".join(chain))
+    summary.append(f"**Papers:** {len(papers)}"
+                   + (f" · **Also known as:** {inline(', '.join(topic.aliases))}" if topic.aliases else ""))
+    lines += _callout("abstract", "Definition", summary)
+    if narrower:
+        lines += ["", f"## Narrower topics ({len(narrower)})"]
+        lines += [f"- {_wikilink(t.path, t.name)}" for t in narrower]
+    if topic.level != "topic":
+        return front, "\n".join(lines)
     related = {other: shared for (a, b), shared in lib.co_occurring().items()
                for other in ((b,) if a == topic.id else (a,) if b == topic.id else ())}
     lines += ["", "## Related topics", "*Topics that appear in the same papers.*"]
@@ -464,10 +542,29 @@ def _home_note(lib: _Library) -> tuple[dict, str]:
                           sorted(members, key=lambda p: lib.papers[p].name.casefold()))
               for t, members in clusters] or ["- none yet"]
     lines += ["", f"## All papers ({len(papers)})"] + ([paper_line(p) for p in papers] or ["- none yet"])
-    lines += ["", f"## All topics ({len(lib.topics)})"]
-    for topic in sorted(lib.topics.values(), key=lambda t: t.name.casefold()):
+    # Topics as a tree: field > subfield > topic for OpenAlex, then our own topics.
+    def children(parent_id: str | None, level: str) -> list[_Topic]:
+        return sorted((t for t in lib.topics.values() if t.level == level and t.parent_id == parent_id),
+                      key=lambda t: t.name.casefold())
+
+    def topic_line(topic: _Topic, indent: str) -> str:
         flag = " *(unreviewed proposal)*" if topic.status == "proposed" else ""
-        lines.append(f"- {_wikilink(topic.path, topic.name)}{flag} — {_plural(len(lib.papers_of(topic.id)), 'paper')}")
+        count = f" — {_plural(len(lib.papers_of(topic.id)), 'paper')}" if topic.level == "topic" else ""
+        return f"{indent}- {_wikilink(topic.path, topic.name)}{flag}{count}"
+
+    lines += ["", "## Topics by field", "*From the OpenAlex classification: field › subfield › topic.*"]
+    tree = []
+    for domain in children(None, "domain"):
+        for field_ in children(domain.id, "field"):
+            tree.append(topic_line(field_, ""))
+            for subfield in children(field_.id, "subfield"):
+                tree.append(topic_line(subfield, "    "))
+                tree += [topic_line(t, "        ") for t in children(subfield.id, "topic")]
+    lines += tree or ["- none yet (run link-openalex)"]
+    own = sorted((t for t in lib.topics.values() if t.source is None), key=lambda t: t.name.casefold())
+    if own:
+        lines += ["", f"## Other topics ({len(own)})", "*Proposed by the Vaurien Atlas topic mapper.*"]
+        lines += [topic_line(t, "") for t in own]
     lines += ["", "## Review",
               f"- Pending in the database: {_plural(lib.pending[0], 'topic')}, {_plural(lib.pending[1], 'link')}.",
               "- Proposals are " + ("shown, marked as unreviewed." if lib.include_proposed
@@ -496,10 +593,10 @@ def _components(nodes: list[str], pairs: dict[tuple[str, str], list[str]]) -> li
 
 
 def _canvas(groups: list[tuple[str, list[str]]], node_file, node_color, edges: list[tuple[str, str, str]],
-            width: int, height: int, legend: str) -> str:
+            width: int, height: int, legend: str, subpath: str | None = None) -> str:
     """Lay groups out left to right in rows, each group a grid of file cards inside a labelled box."""
     gap, pad, row_limit = 60, 40, 2600
-    nodes = [{"id": "legend", "type": "text", "text": legend, "x": 0, "y": -240, "width": 420, "height": 180}]
+    nodes = [{"id": "legend", "type": "text", "text": legend, "x": 0, "y": -300, "width": 440, "height": 240}]
     x, y, row_height = 0, 0, 0
     for index, (label, members) in enumerate(groups):
         columns = max(1, math.ceil(math.sqrt(len(members))))
@@ -513,6 +610,8 @@ def _canvas(groups: list[tuple[str, list[str]]], node_file, node_color, edges: l
             node = {"id": member, "type": "file", "file": node_file(member),
                     "x": x + pad + (i % columns) * (width + gap), "y": y + pad + 40 + (i // columns) * (height + gap),
                     "width": width, "height": height}
+            if subpath:
+                node["subpath"] = subpath  # the card shows only this heading's section
             if node_color(member):
                 node["color"] = node_color(member)
             nodes.append(node)
@@ -546,7 +645,8 @@ def _paper_map(lib: _Library) -> str:
 
 def _topic_map(lib: _Library) -> str:
     pairs = lib.co_occurring()
-    order = sorted(lib.topics, key=lambda t: lib.topics[t].name.casefold())
+    # Domains, fields and subfields group topics; they hold no papers, so they stay off this map.
+    order = sorted((t for t in lib.topics if lib.topics[t].level == "topic"), key=lambda t: lib.topics[t].name.casefold())
     groups = []
     for members in sorted(_components(order, pairs), key=lambda g: (-len(g), lib.topics[g[0]].name.casefold())):
         papers = sorted({p for t in members for p in lib.papers_of(t)}, key=lambda p: lib.papers[p].name.casefold())
@@ -555,8 +655,11 @@ def _topic_map(lib: _Library) -> str:
     edges = [(a, b, f"{len(shared)} papers" if len(shared) > 1 else "") for (a, b), shared in sorted(pairs.items())]
     return _canvas(groups, lambda t: f"{EXPORT_FOLDER}/{lib.topics[t].path}",
                    lambda t: PROPOSED_COLOR if lib.topics[t].status == "proposed" else ACCEPTED_COLOR,
-                   edges, 320, 200, "**Topic map**\n- Green card: accepted topic\n- Yellow card: unreviewed proposal\n"
-                                    "- Line: the topics appear in the same paper\n- Box title: the papers of that group")
+                   edges, 440, 260, "**Topic map**\n- Each card lists the topic's papers: click a title to open "
+                                    "its note, PDF to open the file\n- Green card: accepted topic\n"
+                                    "- Yellow card: unreviewed proposal\n- Line: the topics appear in the same paper\n"
+                                    "- Box title: the papers of that group",
+                   subpath="#Papers")
 
 
 def build_notes(connection: sqlite3.Connection, include_proposed: bool = False) -> dict[str, Any]:
@@ -645,6 +748,11 @@ def _layout(canvas_text: str) -> list | None:
         return None  # unreadable: treat as edited and keep it
 
 
+def _layout_sha(canvas_text: str) -> str | None:
+    layout = _layout(canvas_text)
+    return _sha(json.dumps(layout)) if layout is not None else None
+
+
 def _write_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".vaurien-", suffix=".tmp")
@@ -687,10 +795,13 @@ def export_vault(connection: sqlite3.Connection, vault: str | Path, *, include_p
         if raw:
             if current == content:
                 report.unchanged.append(relative)
-            elif _sha(current) == owned[relative].get("sha256") or _layout(current) == _layout(content):
+            elif (_sha(current) == owned[relative].get("sha256")
+                  or _layout_sha(current) == owned[relative].get("layout_sha256")
+                  or _layout(current) == _layout(content)):
                 # Unedited since our last export, or only reformatted: Obsidian rewrites a
                 # canvas it opens (different indentation, extra edge fields) without any
-                # card having moved. Either way the user's layout is not lost.
+                # card having moved. The cards are compared with the layout we last wrote,
+                # so new papers changing the map do not make it look "edited".
                 writes[relative] = content
                 report.updated.append(relative)
             else:
@@ -723,6 +834,8 @@ def export_vault(connection: sqlite3.Connection, vault: str | Path, *, include_p
     for relative, text in writes.items():
         _write_atomic(root / relative, text)
         owned[relative] = {"sha256": _sha(text)}
+        if relative.endswith(".canvas"):
+            owned[relative]["layout_sha256"] = _layout_sha(text)
     for relative in removals:
         (root / relative).unlink(missing_ok=True)
         owned.pop(relative, None)

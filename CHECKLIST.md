@@ -82,6 +82,30 @@
   - Canvas maps reformatted by Obsidian on opening are no longer treated as user-edited; only moved or resized cards are.
   - Live: the sync reattached the annotated Pitman original in `DA LEGGERE` to the analysed paper, so the duplicate record no longer has a file and it can now be renamed. The other 22 PDFs in the two folders are reported as not yet in the library.
 
+- Topics from OpenAlex. The user judged the mapper's topics too paper-specific: "Stochastic Weight Averaging" was proposed, while SGD (107 mentions in the paper) was not, so nothing connected papers on model training. After surveying existing vocabularies (OpenAlex, CSO, Papers with Code, AIO, ACM CCS, ORKG), the user chose OpenAlex's maintained hierarchy (domain › field › subfield › topic), whose topic level matches the desired granularity.
+  - Schema version 9 adds `external_works` and `topic_sources`, and allows `paper_metadata.source = openalex`.
+  - `link-openalex` matches each paper by DOI, arXiv ID or exact title, accepted only if the title equals the verified one. It imports topics with their hierarchy as **accepted** topics with provenance (decided by the user), keywords as tags, and the publication year.
+  - `process-pdf` links after the title step; the mapper runs only with `--with-mapper`.
+  - The 17 mapper topics and 22 links were archived as rejected (`review-decide --reject-all-proposed`).
+  - Live, free: all 5 papers matched (2 arXiv, 1 DOI, 2 title), including SWAG, whose text extraction fails, so its title came from OpenAlex. Topics: Stochastic Gradient Optimization Techniques (SWA); Advanced Bandit Algorithms Research (Sui and Turchetta, now linked); Gaussian Processes and Bayesian Inference plus Adversarial Robustness (SWAG); Marine animal studies overview (Pitman, a broad topic).
+  - Canvas maps remember the layout last written, so new papers no longer make them look user-edited.
+
+- Automatic updates. `update` processes only new or not yet analysed PDFs in the read / to-read folders, one at a time: import, extract, title, OpenAlex, analyst agent. It then refreshes statuses and OpenAlex and exports the vault. `watch` polls the folders and runs `update` once a change has settled. Paid analysis has three ceilings ($0.15 per paper, $1 per update, $3 per month from `agent_runs`), and three API or network failures in a row pause analysis for that update. `--dry-run` lists the plan; `--no-analysis` runs only the free steps. A PDF that cannot be read but is already identified by OpenAlex is not retried, and a PDF over the 200,000-character analysis limit is reported as `too_long`.
+- First library run (2026-11-30, three updates):
+  - 20 new papers analysed for $0.40. With the earlier 4, the library has 24 analysed papers.
+  - Not analysed: one paper whose streamed answer was cut twice by the network (retried at the next update), the WIREs hydrogen review (too long), and SWAG (unreadable text).
+  - Problems found and fixed live: network errors raised while reading a streamed answer escaped as `ReadError`; pypdf returned surrogate halves for math letters, which broke storage; the failure breaker counted too-long inputs as outages; error labels were not stored. Each now has a test.
+  - Topics shared by several papers: Time Series Analysis and Forecasting (6 papers), Advanced Bandit Algorithms Research (3), plus Energy Load and Power Forecasting, Software Engineering Research (the two technical-debt papers), Chemical Looping and Adversarial Robustness (2 each). The last pairs Guo's calibration paper with SWAG, which is plausible but loose: an OpenAlex limitation to revisit in step 2b.
+
+- Unattended watcher and clickable topics (2026-12-01):
+  - A Windows scheduled task, "Vaurien Atlas watch", starts `watch` hidden at log-in, at below-normal priority, every 60 s, logging to `data/watch.log`. This was approved by the user, who wanted it light on energy and triggered by new papers.
+  - A failed update is logged and the watcher continues.
+  - Papers whose analysis failed three times are `gave_up` and no longer retried, to avoid paying every day for one broken file.
+  - Failed agent runs now record the cost of their completed turns, so they count toward the monthly ceiling. Before this, the 7 failed runs had no recorded cost.
+  - Topic notes open with their paper list: note link, PDF link, read or to read. Fields and subfields list the papers of every topic below them. Topic-map cards show only that list (`subpath: #Papers`).
+  - The user saw old mapper topics in the graph after they had been removed from the vault. Obsidian's stale cache was the cause; Settings → General → Rebuild vault cache.
+  - Noted for step 2b, left as is by the user's choice (no manual steps): OpenAlex files "Advanced Bandit Algorithms Research" under Social Sciences › Decision Sciences, so the SafeOpt papers are not connected to Artificial Intelligence. Their AI topics score 0.000–0.035.
+
 ## Decisions
 
 - Build one local Python application; SQLite is the structured source of truth.
@@ -93,6 +117,7 @@
 - Use Claude through the Anthropic API for model calls. Default to `claude-haiku-5-5` to keep cost low (Opus was judged too expensive); compare Sonnet/Opus on the same papers only when the metrics show Haiku falls short. The OpenAI routes remain available but are no longer the default; the ChatGPT plan OAuth route is considered fragile.
 - Write the first agent loop by hand on the Messages API to learn its mechanics, then compare with the SDK Tool Runner and Managed Agents.
 - The pipeline that coordinates the agents is plain code, not an orchestrating agent, because its steps are fixed. An orchestrating agent is deferred to the scout phase, where the task is open-ended (confirmed with the user, 2026-11-30).
+- Shared vocabulary: OpenAlex topics are the primary topic layer and are accepted automatically, marked with their source. Our own mapper topics are reserved for gaps OpenAlex covers too broadly (for example marine biology, MLOps), to be identified once the whole library is processed (decided with the user, 2026-11-30).
 - The Obsidian export goes to the user's real vault `Knowledge map`, but only into its `Vaurien Atlas/` subfolder, after a backup. Proposals may be exported if clearly marked as unreviewed (decided with the user, 2026-11-30).
 - Use an available chat session (Claude Code or similar) for daily conversation and literature discovery instead of calling the API from the application for those interactions.
 - Consider an automated literature scout with Undermind later if actual costs are acceptable and a supported standalone integration is verified. Chat tool availability alone does not prove standalone access.

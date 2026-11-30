@@ -95,6 +95,20 @@ def decide_many(connection: sqlite3.Connection, *, accept: list[str], reject: li
     return done
 
 
+def reject_all_proposed(connection: sqlite3.Connection) -> tuple[int, int]:
+    """Reject every pending topic and link at once; returns (topics, links) rejected.
+
+    Used to archive a whole generation of proposals (for example after moving
+    to OpenAlex topics). Rejected records stay in the database with their
+    provenance, so they can still be compared or inspected.
+    """
+    _require_foreign_keys(connection)
+    with connection:
+        links = connection.execute("UPDATE relationships SET review_status='rejected' WHERE review_status='proposed'").rowcount
+        topics = connection.execute("UPDATE topics SET review_status='rejected' WHERE review_status='proposed'").rowcount
+    return topics, links
+
+
 def decide(connection: sqlite3.Connection, kind: str, item_id: UUID, decision: ReviewStatus) -> None:
     """Apply one explicit decision atomically; reviewed records are not overwritten."""
     _require_foreign_keys(connection)

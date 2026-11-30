@@ -89,11 +89,11 @@ def extract_metadata(client: Any, *, model: str, pages: tuple[str, ...],
 
 def save_metadata(connection: sqlite3.Connection, paper_id: str, *, title: str, first_author: str | None,
                   year: int | None, source: str) -> bool:
-    """Store metadata; returns False if a manual entry would be replaced by a model one."""
-    if source not in ("model", "manual") or not title or not title.strip():
+    """Store metadata; returns False if a manual entry would be replaced by an automatic one."""
+    if source not in ("model", "manual", "openalex") or not title or not title.strip():
         raise ValueError("title and a valid source are required")
     existing = connection.execute("SELECT source FROM paper_metadata WHERE paper_id=?", (paper_id,)).fetchone()
-    if existing and existing[0] == "manual" and source == "model":
+    if existing and existing[0] == "manual" and source != "manual":
         return False
     with connection:
         connection.execute("""INSERT INTO paper_metadata (paper_id, title, first_author, year, source, updated_at)

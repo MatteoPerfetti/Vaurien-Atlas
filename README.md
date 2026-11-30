@@ -167,6 +167,59 @@ Your writing is protected:
 
 Quotations from papers are flattened and neutralised, so text inside a PDF cannot create links, tags or markup in the vault. Back up a vault before its first export. Note names use the paper's title when known, otherwise the file name.
 
+### Keeping everything up to date
+
+```powershell
+# What would be processed, and the spend so far this month
+.\.venv\Scripts\python -m vaurien_atlas.cli update --dry-run
+# Process new papers one at a time, then refresh statuses, OpenAlex and the vault
+.\.venv\Scripts\python -m vaurien_atlas.cli update
+# Do it automatically: watch the two folders and update after every change (Ctrl+C to stop)
+.\.venv\Scripts\python -m vaurien_atlas.cli watch
+```
+
+`update` uses the folders and vault from `settings.local.toml`. For each PDF in the read / to-read folders that is new or not yet analysed, it runs the pipeline: import, extract, title, OpenAlex topics and the analyst agent. It then refreshes reading statuses and OpenAlex links and exports the vault. Papers already analysed are never analysed again, and are not even attempted.
+
+Paid analysis has three limits:
+- $0.15 per paper;
+- $1 per update (`--max-cost`): no new paper starts if it could exceed it, and the rest wait for the next update;
+- $3 per calendar month (`--monthly-max`), from the costs recorded in `agent_runs`. When it is reached, the free steps continue.
+
+Three failed analyses in a row pause analysis for that update. `--no-analysis` runs only the free steps. A PDF whose text cannot be extracted but which OpenAlex already identified is not retried. `watch` runs an update at start and again once a change in the folders has settled, so a file still being copied is not read half-written.
+
+A paper whose analysis has failed three times (errors, or runs cut off by a shutdown) is marked `gave_up` and not retried automatically; `analyze-pdf --agent` retries it by hand. The cost of the turns completed before a failure is recorded, so failed runs count toward the monthly ceiling.
+
+#### Starting the watcher at log-in (Windows)
+
+A scheduled task named "Vaurien Atlas watch" starts the watcher hidden at every log-in, at below-normal priority, checking the folders every 60 seconds. Between changes it only lists two folders, so it uses next to no CPU or battery. Output goes to `data/watch.log`, which is rotated past about 1 MB. A failed update is logged and the watcher keeps going.
+
+```powershell
+# Create it (once)
+$root = "C:\path\to\Vaurien Atlas"
+$action = New-ScheduledTaskAction -Execute "$root\.venv\Scripts\pythonw.exe" `
+  -Argument "-m vaurien_atlas.cli watch --interval 60 --log data\watch.log" -WorkingDirectory $root
+$settings = New-ScheduledTaskSettingsSet -Priority 7 -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
+  -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5)
+Register-ScheduledTask -TaskName "Vaurien Atlas watch" -Action $action -Settings $settings `
+  -Trigger (New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME")
+# Pause, resume or remove it
+Stop-ScheduledTask "Vaurien Atlas watch"; Disable-ScheduledTask "Vaurien Atlas watch"
+Enable-ScheduledTask "Vaurien Atlas watch"; Start-ScheduledTask "Vaurien Atlas watch"
+Unregister-ScheduledTask "Vaurien Atlas watch" -Confirm:$false
+```
+
+While the task runs there is no need to call `update` by hand.
+
+### Topics from OpenAlex
+
+```powershell
+.\.venv\Scripts\python -m vaurien_atlas.cli link-openalex
+```
+
+Topics come from [OpenAlex](https://openalex.org), an open catalogue of scholarly works with a maintained hierarchy: domain › field › subfield › topic, about 4,500 topics across all sciences. Each paper is matched by a DOI on page 1, its arXiv ID (file name or page 1), or an exact title search. A match is kept only if the OpenAlex title equals the paper's verified title. A paper with no title yet can be matched by its arXiv ID, and then gets its title, first author and year from OpenAlex. The assigned topics (the primary one, plus any with score ≥ 0.2) and their subfield, field and domain become topics marked `source: openalex`. Their links are **accepted automatically**, with evidence "Assigned by OpenAlex with score …". OpenAlex keywords become note tags (`#kw/safe-exploration`), and the OpenAlex publication year replaces the year printed on the page, unless it was set by hand. `process-pdf` runs this step after the title. It sends titles, DOIs and arXiv IDs to OpenAlex, no personal data. Small libraries fit in the keyless daily quota; set `OPENALEX_API_KEY` for more.
+
+The topic mapper agent now runs only with `process-pdf --with-mapper`. It is kept for a later step: proposing extra topics where OpenAlex is too broad. `review-decide --reject-all-proposed` archives pending proposals; they stay in the database as rejected.
+
 ### Titles and readable file names
 
 ```powershell

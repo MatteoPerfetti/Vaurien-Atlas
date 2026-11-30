@@ -49,6 +49,15 @@ class TracingTests(unittest.TestCase):
         run = load_trace(self.conn, tracer.run_id)["runs"][0]
         self.assertEqual((run["status"], run["error"]), ("error", "RuntimeError"))
 
+    def test_failed_run_records_the_cost_of_its_finished_turns(self):
+        # Turns completed before a dropped connection were billed: they count toward the monthly ceiling.
+        tracer = AgentTracer(self.conn, kind="analyst", model="claude-haiku-5-5")
+        tracer.on_step(step(1))
+        tracer.fail(RuntimeError("connection dropped"))
+        run = load_trace(self.conn, tracer.run_id)["runs"][0]
+        self.assertEqual((run["status"], run["turns"], run["input_tokens"]), ("error", 1, 100))
+        self.assertGreater(run["cost_usd"], 0)
+
     def test_unknown_run_is_none(self):
         self.assertIsNone(load_trace(self.conn, "missing"))
 
@@ -56,13 +65,13 @@ class TracingTests(unittest.TestCase):
         conn = sqlite3.connect(":memory:")
         self.addCleanup(conn.close)
         initialize_database(conn)
-        # Undo versions 7 and 8 to simulate a version 6 database.
-        for table in ("agent_steps", "agent_runs", "paper_metadata", "file_renames"):
+        # Undo versions 7 to 9 to simulate a version 6 database.
+        for table in ("agent_steps", "agent_runs", "paper_metadata", "file_renames", "external_works", "topic_sources"):
             conn.execute(f"DROP TABLE {table}")
         conn.execute("PRAGMA user_version = 6")
         conn.commit()
         initialize_database(conn)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 8)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM agent_runs").fetchone()[0], 0)
 
     def test_agent_trace_command(self):

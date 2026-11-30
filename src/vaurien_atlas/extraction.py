@@ -28,6 +28,17 @@ class ExtractionResult:
         return tuple(i for i, text in enumerate(self.pages, 1) if not text.strip())
 
 
+def _clean_text(text: str) -> str:
+    """Repair UTF-16 surrogate halves that pypdf can return for characters such as 𝑥.
+
+    A valid pair is joined into its real character; a lone half becomes U+FFFD.
+    Without this, such pages cannot be stored or sent (UnicodeEncodeError).
+    Text that never had surrogates is returned unchanged, so earlier cached
+    extractions stay valid without a new extractor version.
+    """
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def extract_pdf(connection: sqlite3.Connection, path: str | Path, sha256: str) -> ExtractionResult:
     """Extract all pages or raise ExtractionError; never cache partial results."""
     _require_foreign_keys(connection)
@@ -64,7 +75,7 @@ def extract_pdf(connection: sqlite3.Connection, path: str | Path, sha256: str) -
         reader = pypdf.PdfReader(io.BytesIO(content))
         if reader.is_encrypted:
             raise ExtractionError("encrypted PDF is not supported")
-        pages = tuple(page.extract_text() or "" for page in reader.pages)
+        pages = tuple(_clean_text(page.extract_text() or "") for page in reader.pages)
         if not pages:
             raise ExtractionError("PDF has no pages")
         if warnings:

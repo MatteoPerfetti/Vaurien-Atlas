@@ -41,6 +41,7 @@ class AgentTracer:
             raise ValueError("tracing requires a connection without pending changes")
         self.connection = connection
         self.run_id = str(uuid4())
+        self.model = model
         self._started = time.monotonic()
         with connection:
             connection.execute("""INSERT INTO agent_runs (id, kind, paper_id, analysis_run_id, model,
@@ -71,11 +72,32 @@ class AgentTracer:
                  *(outcome.usage[name] for name in USAGE_FIELDS), outcome.cost_usd, outcome.error, self.run_id))
 
     def fail(self, exc: BaseException) -> None:
-        """Record a run that ended with an exception; only the class name is stored."""
+        """Record a run that ended with an exception.
+
+        Our controlled errors carry fixed, safe messages (e.g. "Anthropic API error
+        (HTTP 529, type=overloaded_error)"), which are stored to make failures
+        diagnosable; any other exception is stored by class name only.
+        """
+        from .analyst import AnalysisValidationError
+        from .claude_provider import ClaudeResponseError
+        from .metrics import estimate_cost
+        label = type(exc).__name__
+        if isinstance(exc, (ClaudeResponseError, AnalysisValidationError)):
+            label = f"{label}: {exc}"
+        # The turns completed before the failure were billed: total them from the stored
+        # steps so the monthly ceiling counts failed runs too. A turn cut off mid-stream
+        # has no usage report, so this is a lower bound.
+        totals = dict(zip(USAGE_FIELDS, self.connection.execute(
+            f"SELECT {', '.join(f'COALESCE(SUM({name}), 0)' for name in USAGE_FIELDS)} "
+            "FROM agent_steps WHERE run_id=?", (self.run_id,)).fetchone()))
+        turns = self.connection.execute("SELECT COUNT(*) FROM agent_steps WHERE run_id=?",
+                                        (self.run_id,)).fetchone()[0]
+        cost = estimate_cost(self.model, totals) if turns else 0.0
         with self.connection:
-            self.connection.execute("""UPDATE agent_runs SET status='error', finished_at=?, duration_seconds=?,
-                error=? WHERE id=?""", (_now(), round(time.monotonic() - self._started, 2),
-                                        type(exc).__name__, self.run_id))
+            self.connection.execute(f"""UPDATE agent_runs SET status='error', finished_at=?, duration_seconds=?,
+                turns=?, {', '.join(f'{name}=?' for name in USAGE_FIELDS)}, cost_usd=?, error=? WHERE id=?""",
+                (_now(), round(time.monotonic() - self._started, 2), turns, *(totals[name] for name in USAGE_FIELDS),
+                 cost, label, self.run_id))
 
 
 def load_trace(connection: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:

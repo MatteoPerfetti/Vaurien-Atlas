@@ -195,12 +195,35 @@ class ObsidianExportTests(unittest.TestCase):
         path.write_text(json.dumps(reformatted, separators=(",", ":")), encoding="utf-8")
         save_metadata(self.conn, str(self.paper.id), title="Retitled", first_author=None, year=None, source="manual")
         self.assertIn("Maps/Paper map.canvas", self.export(include_proposed=True).updated)
+        # A reformatted map still updates when new papers change the layout.
+        reformatted = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps(reformatted, separators=(",", ":")), encoding="utf-8")
+        third = Paper(reading_status=ReadingStatus.READ)
+        save_paper(self.conn, third)
+        link_id = str(uuid4())
+        with self.conn:
+            self.conn.execute("INSERT INTO relationships VALUES (?, ?, NULL, ?, 'covers', 'test', 'proposed')",
+                              (link_id, str(third.id), str(self.topic.id)))
+            self.conn.execute("INSERT INTO relationship_evidence VALUES (?, 0, ?, 'Feedback', 'page 1')",
+                              (link_id, str(third.id)))
+        self.assertIn("Maps/Paper map.canvas", self.export(include_proposed=True).updated)
         # The user moves a card: the map is no longer regenerated.
         path.write_text(path.read_text(encoding="utf-8").replace('"x": 40', '"x": 41', 1), encoding="utf-8")
         save_metadata(self.conn, str(self.paper.id), title="Renamed", first_author=None, year=None, source="manual")
         report = self.export(include_proposed=True)
         self.assertIn("Maps/Paper map.canvas", report.kept_edited)
         self.assertIn('"x": 41', path.read_text(encoding="utf-8"))
+
+    def test_topic_note_opens_with_clickable_papers_and_map_cards_show_them(self):
+        self.add_second_paper()
+        self.export(include_proposed=True)
+        note = (self.root / "Topics" / "Feedback control.md").read_text(encoding="utf-8")
+        # The paper list is the first section, before the definition.
+        self.assertLess(note.index("## Papers"), note.index("[!abstract] Definition"))
+        self.assertIn("|Sui 2019 - Safe feedback]] · [PDF](file:///", note)
+        self.assertIn("· *to read*", note)
+        topic_map = json.loads((self.root / "Maps" / "Topic map.canvas").read_text(encoding="utf-8"))
+        self.assertEqual({n.get("subpath") for n in topic_map["nodes"] if n["type"] == "file"}, {"#Papers"})
 
     def test_old_index_note_is_removed_when_unedited(self):
         self.root.mkdir(parents=True)

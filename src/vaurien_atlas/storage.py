@@ -19,15 +19,15 @@ def open_database(path: str | Path) -> sqlite3.Connection:
 
 
 def initialize_database(connection: sqlite3.Connection) -> None:
-    """Create schema version 8 or upgrade an earlier supported database.
+    """Create schema version 9 or upgrade an earlier supported database.
 
     This commits schema initialization or migration.
     """
     # Refuse unknown schemas rather than guessing how to migrate their data.
     version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version == 8:
+    if version == 9:
         return
-    if version not in (0, 1, 2, 3, 4, 5, 6, 7):
+    if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
         raise ValueError(f"unsupported database schema version: {version}")
     if version == 0 and connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
         raise ValueError("cannot initialize a nonempty unversioned database")
@@ -80,21 +80,58 @@ def initialize_database(connection: sqlite3.Connection) -> None:
             _create_agent_trace_schema(connection)
         if version < 8:
             _create_metadata_schema(connection)
-        connection.execute("PRAGMA user_version = 8")
+        if version < 9:
+            _create_openalex_schema(connection, rebuild_metadata=version == 8)
+        connection.execute("PRAGMA user_version = 9")
+
+
+def _create_openalex_schema(connection: sqlite3.Connection, rebuild_metadata: bool) -> None:
+    """Link papers to OpenAlex works and record where each topic comes from.
+
+    - `external_works`: the OpenAlex work matched to a paper, how it was matched
+      (DOI, arXiv ID or exact title) and its keywords.
+    - `topic_sources`: for topics imported from an external classification, the
+      source, its ID, the level in its hierarchy (domain, field, subfield,
+      topic) and the broader topic. Topics without a row here were proposed by
+      our own mapper.
+    - `paper_metadata.source` may now also be "openalex".
+    """
+    connection.execute("""CREATE TABLE external_works (
+        paper_id TEXT PRIMARY KEY REFERENCES papers(id), source TEXT NOT NULL CHECK (source IN ('openalex')),
+        external_id TEXT NOT NULL, doi TEXT, publication_year INTEGER, title TEXT NOT NULL,
+        matched_by TEXT NOT NULL CHECK (matched_by IN ('doi', 'arxiv', 'title')),
+        keywords_json TEXT NOT NULL, fetched_at TEXT NOT NULL
+    )""")
+    connection.execute("""CREATE TABLE topic_sources (
+        topic_id TEXT PRIMARY KEY REFERENCES topics(id), source TEXT NOT NULL CHECK (source IN ('openalex')),
+        external_id TEXT NOT NULL UNIQUE, level TEXT NOT NULL CHECK (level IN ('domain', 'field', 'subfield', 'topic')),
+        parent_topic_id TEXT REFERENCES topics(id)
+    )""")
+    if rebuild_metadata:
+        # A version 8 table only allows 'model' and 'manual'. SQLite cannot alter a
+        # CHECK constraint, so the table is rebuilt with its rows. (Older databases
+        # get the new table directly from _create_metadata_schema.)
+        connection.execute("ALTER TABLE paper_metadata RENAME TO paper_metadata_v8")
+        connection.execute(_PAPER_METADATA_TABLE)
+        connection.execute("INSERT INTO paper_metadata SELECT * FROM paper_metadata_v8")
+        connection.execute("DROP TABLE paper_metadata_v8")
+
+
+_PAPER_METADATA_TABLE = """CREATE TABLE paper_metadata (
+    paper_id TEXT PRIMARY KEY REFERENCES papers(id), title TEXT NOT NULL,
+    first_author TEXT, year INTEGER,
+    source TEXT NOT NULL CHECK (source IN ('model', 'manual', 'openalex')), updated_at TEXT NOT NULL
+)"""
 
 
 def _create_metadata_schema(connection: sqlite3.Connection) -> None:
     """Create tables for readable paper metadata and an undo log of file renames.
 
     Metadata lives apart from `papers` so its provenance is explicit: `source`
-    is "model" (extracted from page 1 and checked against its text) or "manual"
-    (set by the user, and never overwritten by a later extraction).
+    is "model" (extracted from page 1 and checked against its text), "manual"
+    (set by the user, never overwritten automatically) or "openalex".
     """
-    connection.execute("""CREATE TABLE paper_metadata (
-        paper_id TEXT PRIMARY KEY REFERENCES papers(id), title TEXT NOT NULL,
-        first_author TEXT, year INTEGER, source TEXT NOT NULL CHECK (source IN ('model', 'manual')),
-        updated_at TEXT NOT NULL
-    )""")
+    connection.execute(_PAPER_METADATA_TABLE)
     connection.execute("""CREATE TABLE file_renames (
         id INTEGER PRIMARY KEY, paper_id TEXT NOT NULL REFERENCES papers(id),
         old_path TEXT NOT NULL, new_path TEXT NOT NULL, renamed_at TEXT NOT NULL, undone_at TEXT
