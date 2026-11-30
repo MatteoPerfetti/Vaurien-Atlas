@@ -76,11 +76,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     command = sub.add_parser("import-pdf", help="register and extract one PDF")
     command.add_argument("pdf", help="path to the original PDF")
-    command.add_argument("--db", required=True, help="SQLite database path; parent must exist")
+    command.add_argument("--db", help="SQLite database path; parent must exist")
     command.add_argument("--status", required=True, choices=[s.value for s in ReadingStatus])
     analyze = sub.add_parser("analyze-pdf", help="analyze a previously imported PDF using a model")
     analyze.add_argument("pdf", help="path previously registered with import-pdf")
-    analyze.add_argument("--db", required=True, help="existing SQLite database path")
+    analyze.add_argument("--db", help="existing SQLite database path")
     analyze.add_argument("--provider", choices=PROVIDERS, default="anthropic-api",
                          help="model route (default: anthropic-api)")
     analyze.add_argument("--model", help=f"model name (default: {CLAUDE_DEFAULT_MODEL} for anthropic-api, "
@@ -92,18 +92,22 @@ def main(argv: list[str] | None = None) -> int:
     analyze.add_argument("--fresh", action="store_true",
                          help="ignore the cache and make a new paid run (e.g. to measure run-to-run variability)")
     pending = sub.add_parser("review-list", help="show pending topic and relationship proposals")
-    pending.add_argument("--db", required=True)
-    review = sub.add_parser("review-decide", help="accept or reject one pending proposal")
-    review.add_argument("--db", required=True)
-    review.add_argument("--kind", required=True, choices=("topic", "relationship"))
-    review.add_argument("--id", required=True, help="proposal UUID")
-    review.add_argument("--decision", required=True, choices=("accepted", "rejected"))
+    pending.add_argument("--db")
+    pending.add_argument("--json", action="store_true", help="print the raw records instead of a readable list")
+    review = sub.add_parser("review-decide", help="accept or reject pending proposals")
+    review.add_argument("--db")
+    review.add_argument("--accept", default="", help="comma-separated IDs (the short IDs shown by review-list)")
+    review.add_argument("--reject", default="", help="comma-separated IDs")
+    review.add_argument("--with-links", action="store_true", help="apply a topic's decision to its proposed links too")
+    review.add_argument("--kind", choices=("topic", "relationship"), help="single decision: item kind")
+    review.add_argument("--id", help="single decision: full UUID")
+    review.add_argument("--decision", choices=("accepted", "rejected"), help="single decision: outcome")
     evidence_list = sub.add_parser("evidence-list", help="inspect citations needing review in an analyst run")
-    evidence_list.add_argument("--db", required=True)
+    evidence_list.add_argument("--db")
     evidence_list.add_argument("--run", required=True)
     evidence_list.add_argument("--extractor-version", required=True)
     evidence_decide = sub.add_parser("evidence-decide", help="replace or reject one unverified citation")
-    evidence_decide.add_argument("--db", required=True)
+    evidence_decide.add_argument("--db")
     evidence_decide.add_argument("--run", required=True)
     evidence_decide.add_argument("--extractor-version", required=True)
     evidence_decide.add_argument("--section", required=True)
@@ -113,16 +117,16 @@ def main(argv: list[str] | None = None) -> int:
     evidence_decide.add_argument("--page", type=int)
     evidence_decide.add_argument("--quote")
     show = sub.add_parser("analysis-show", help="show a saved analysis and review state")
-    show.add_argument("--db", required=True)
+    show.add_argument("--db")
     show.add_argument("--run", required=True)
     show.add_argument("--extractor-version", required=True)
     page_show = sub.add_parser("page-show", help="show one page of extracted source text")
-    page_show.add_argument("--db", required=True)
+    page_show.add_argument("--db")
     page_show.add_argument("--run", required=True)
     page_show.add_argument("--extractor-version", required=True)
     page_show.add_argument("--page", required=True, type=int)
     revise = sub.add_parser("evidence-revise", help="replace or reject a source-matched citation")
-    revise.add_argument("--db", required=True)
+    revise.add_argument("--db")
     revise.add_argument("--run", required=True)
     revise.add_argument("--extractor-version", required=True)
     revise.add_argument("--section", required=True)
@@ -132,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     revise.add_argument("--page", type=int)
     revise.add_argument("--quote")
     mapping = sub.add_parser("map-topics", help="propose topic links from a completed analysis")
-    mapping.add_argument("--db", required=True)
+    mapping.add_argument("--db")
     mapping.add_argument("--run", required=True, help="completed analysis run UUID")
     mapping.add_argument("--extractor-version", required=True, help="version used for the analysis source")
     mapping.add_argument("--provider", choices=PROVIDERS, default="anthropic-api")
@@ -143,39 +147,71 @@ def main(argv: list[str] | None = None) -> int:
                          help="use the mapper agent, which searches all topics itself (anthropic-api only)")
     mapping.add_argument("--max-cost", type=float, help="agent cost ceiling in USD for this run (default 0.05)")
     stats = sub.add_parser("analysis-stats", help="compare recorded analysis runs (local only, no model call)")
-    stats.add_argument("--db", required=True)
+    stats.add_argument("--db")
     process = sub.add_parser("process-pdf", help="import, analyze (agent) and map (agent) one PDF, then stop for review")
     process.add_argument("pdf", help="path to the original PDF")
-    process.add_argument("--db", required=True)
+    process.add_argument("--db")
     process.add_argument("--status", required=True, choices=[s.value for s in ReadingStatus])
     process.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
     process.add_argument("--max-cost", type=float, help="cost ceiling in USD for both agents together (default 0.20)")
     process.add_argument("--allow-partial", action="store_true", help="map a partial analysis's source-matched claims")
     titles = sub.add_parser("extract-titles", help="read title, first author and year from page 1 (one small model call per paper)")
-    titles.add_argument("--db", required=True)
+    titles.add_argument("--db")
     titles.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
     titles.add_argument("--force", action="store_true", help="re-extract papers that already have model metadata")
     set_title = sub.add_parser("set-title", help="set a paper's title, first author and year by hand (local only)")
-    set_title.add_argument("--db", required=True)
+    set_title.add_argument("--db")
     set_title.add_argument("--paper", required=True, help="paper UUID")
     set_title.add_argument("--title", required=True)
     set_title.add_argument("--author", help="first author's surname")
     set_title.add_argument("--year", type=int)
+    sync = sub.add_parser("sync-library", help="set reading status from the read / to-read folders (local only)")
+    sync.add_argument("--db")
+    sync.add_argument("--read", help="folder of papers already read (default: read_papers in settings)")
+    sync.add_argument("--queued", help="folder of papers to read (default: queued_papers in settings)")
+    sync.add_argument("--dry-run", action="store_true", help="report changes without saving them")
+    status = sub.add_parser("set-status", help="set a paper's reading status by hand (local only)")
+    status.add_argument("--db")
+    status.add_argument("--paper", required=True, help="paper UUID or its first 6+ characters")
+    status.add_argument("--status", required=True, choices=[s.value for s in ReadingStatus])
+    relink = sub.add_parser("relink-pdf", help="attach an edited (e.g. annotated) PDF to its existing paper")
+    relink.add_argument("pdf")
+    relink.add_argument("--db")
+    relink.add_argument("--paper", required=True, help="paper UUID or its first 6+ characters")
     rename = sub.add_parser("rename-pdfs", help="rename registered PDFs to 'Author Year - Title.pdf' (dry run unless --apply)")
-    rename.add_argument("--db", required=True)
+    rename.add_argument("--db")
     rename.add_argument("--folder", required=True, help="only files inside this folder are renamed")
     rename.add_argument("--apply", action="store_true", help="actually rename; without it, only show the plan")
     rename.add_argument("--undo", action="store_true", help="restore the original names of earlier renames")
     export = sub.add_parser("export-obsidian", help="write papers and topics as notes into an Obsidian vault")
-    export.add_argument("--db", required=True)
-    export.add_argument("--vault", required=True, help="vault folder; notes go only into its 'Vaurien Atlas' subfolder")
+    export.add_argument("--db")
+    export.add_argument("--vault", help="vault folder; notes go only into its 'Vaurien Atlas' subfolder")
     export.add_argument("--include-proposed", action="store_true",
                         help="also export unreviewed proposals, clearly marked")
     export.add_argument("--dry-run", action="store_true", help="report what would change without writing")
+    export.add_argument("--graph-colors", action="store_true",
+                        help="also colour the graph (read, to read, topics) in .obsidian/graph.json; close Obsidian first")
     trace = sub.add_parser("agent-trace", help="show what an agent did, turn by turn (local only)")
-    trace.add_argument("--db", required=True)
+    trace.add_argument("--db")
     trace.add_argument("--run", required=True, help="agent run UUID, or the analysis run it produced or mapped")
     args = parser.parse_args(argv)
+    # Paths not given on the command line come from settings.local.toml, if present.
+    try:
+        from vaurien_atlas.settings import load_settings
+        settings = load_settings()
+    except (OSError, ValueError) as exc:
+        print(f"Settings error: {exc}", file=sys.stderr)
+        return 2
+    args.db = args.db or settings.get("database")
+    if hasattr(args, "vault"):
+        args.vault = args.vault or settings.get("export_vault")
+        if not args.vault:
+            print("No vault: pass --vault or set export_vault in settings.local.toml", file=sys.stderr)
+            return 2
+    if not args.db:
+        print("No database: pass --db or set database in settings.local.toml", file=sys.stderr)
+        return 2
+    args.settings = settings
     try:
         with closing(open_database(args.db)) as connection:
             initialize_database(connection)
@@ -211,13 +247,41 @@ def main(argv: list[str] | None = None) -> int:
                     print("Every paper with extracted text already has a title.")
                 return 0
             if args.command == "set-title":
+                from vaurien_atlas.library import resolve_id
                 from vaurien_atlas.paper_metadata import save_metadata
-                paper_id = str(UUID(args.paper))
-                if not connection.execute("SELECT 1 FROM papers WHERE id=?", (paper_id,)).fetchone():
-                    raise ValueError("paper not found")
+                paper_id = resolve_id(connection, "papers", args.paper)
                 save_metadata(connection, paper_id, title=args.title, first_author=args.author, year=args.year,
                               source="manual")
                 print(f"{paper_id}: title saved (manual; extraction will not overwrite it).")
+                return 0
+            if args.command == "sync-library":
+                from vaurien_atlas.library import sync_library
+                read = args.read or args.settings.get("read_papers")
+                queued = args.queued or args.settings.get("queued_papers")
+                if not read or not queued:
+                    raise ValueError("give --read and --queued, or set read_papers and queued_papers in settings")
+                entries = sync_library(connection, read_folder=read, queued_folder=queued, dry_run=args.dry_run)
+                from vaurien_atlas.paper_metadata import display_name, get_metadata
+                for entry in entries:
+                    label = Path(entry.path).name if entry.status != "updated" else (
+                        display_name(get_metadata(connection, entry.paper_id)) or entry.paper_id)
+                    print(f"{entry.status}: {label}" + (f" ({entry.detail})" if entry.detail else ""))
+                if not entries:
+                    print("Library already in sync.")
+                if args.dry_run:
+                    print("Dry run: nothing was saved.")
+                return 0
+            if args.command == "set-status":
+                from vaurien_atlas.library import resolve_id, set_status
+                paper_id = resolve_id(connection, "papers", args.paper)
+                previous = set_status(connection, paper_id, ReadingStatus(args.status))
+                print(f"{paper_id}: {previous} -> {args.status}")
+                return 0
+            if args.command == "relink-pdf":
+                from vaurien_atlas.library import relink_pdf, resolve_id
+                paper_id = resolve_id(connection, "papers", args.paper)
+                relink_pdf(connection, args.pdf, paper_id)
+                print(f"{Path(args.pdf).name} is now registered to paper {paper_id}.")
                 return 0
             if args.command == "rename-pdfs":
                 from vaurien_atlas.pdf_files import apply_renames, plan_renames, undo_renames
@@ -252,6 +316,11 @@ def main(argv: list[str] | None = None) -> int:
                                      ("Skipped (not created by Vaurien Atlas, or markers removed)", report.conflicts)):
                     for item in items:
                         print(f"  {label}: {item}")
+                if args.graph_colors and not args.dry_run:
+                    from vaurien_atlas.obsidian_export import apply_graph_colors
+                    changed = apply_graph_colors(args.vault)
+                    print("Graph colours " + ("added (backup: .obsidian/graph.json.vaurien-backup)."
+                                              if changed else "already set."))
                 return 0
             if args.command == "agent-trace":
                 from vaurien_atlas.tracing import format_trace, load_trace
@@ -294,16 +363,29 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.command == "review-list":
                 from dataclasses import asdict
-                from vaurien_atlas.review import list_proposals
+                from vaurien_atlas.review import format_proposals, list_proposals
+                if not args.json:
+                    print(format_proposals(connection))
+                    return 0
                 proposals = list_proposals(connection)
                 print(json.dumps({name: [asdict(item) for item in items] for name, items in proposals.items()},
                                  ensure_ascii=False, indent=2, default=str))
                 return 0
             if args.command == "review-decide":
                 from vaurien_atlas.knowledge import ReviewStatus
-                from vaurien_atlas.review import decide
-                decide(connection, args.kind, UUID(args.id), ReviewStatus(args.decision))
-                print(f"{args.kind} {args.id}: {args.decision}")
+                from vaurien_atlas.review import decide, decide_many
+                if args.kind or args.id or args.decision:
+                    if not (args.kind and args.id and args.decision) or args.accept or args.reject:
+                        raise ValueError("a single decision needs --kind, --id and --decision, and nothing else")
+                    decide(connection, args.kind, UUID(args.id), ReviewStatus(args.decision))
+                    print(f"{args.kind} {args.id}: {args.decision}")
+                    return 0
+                split = lambda text: [part.strip() for part in text.split(",") if part.strip()]
+                if not args.accept and not args.reject:
+                    raise ValueError("give --accept and/or --reject with IDs from review-list")
+                for line in decide_many(connection, accept=split(args.accept), reject=split(args.reject),
+                                        with_links=args.with_links):
+                    print(line)
                 return 0
             if args.command == "map-topics":
                 from vaurien_atlas.storage import search_topics
@@ -424,7 +506,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("Warning: little text extracted on pages " + ", ".join(sparse) + "; inspect manually")
             return 0
     except (OSError, ValueError, sqlite3.Error) as exc:
-        print(f"Import failed: {exc}", file=sys.stderr)
+        # Shared by every command, so the message does not assume an import.
+        print(f"{args.command} failed: {exc}", file=sys.stderr)
         return 2
 
 

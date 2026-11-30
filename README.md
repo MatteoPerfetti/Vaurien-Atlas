@@ -185,9 +185,26 @@ A proposed title is kept only if it occurs on the first two pages; case, spacing
 
 `rename-pdfs` changes only names, inside the folder you give, never content. It renames a file only if its bytes still match the registered fingerprint, so an annotated PDF is skipped. It never overwrites an existing file, updates the database paths, and logs every rename for `--undo`. Programs that refer to files by path, such as reference managers, will lose track of renamed files.
 
-### Example settings
+### Settings, reading folders and review
 
-[settings.example.toml](settings.example.toml) illustrates future paths for read and queued papers, local processing data and an isolated export vault. The application does not read settings yet, and no path is created or accessed by this example. Once configuration support exists, copy it to `settings.local.toml` and replace the placeholders with your own paths. That local file is ignored by Git; keep originals outside the repository and use a separate test vault before exporting to your existing vault. Relative-path resolution and validation will be defined when settings are implemented.
+Copy [settings.example.toml](settings.example.toml) to `settings.local.toml`, which git ignores, and fill in your paths. Then `--db` and `--vault` can be omitted from every command. Relative paths are resolved against the repository, and placeholders starting with `path/to` are ignored.
+
+```powershell
+# Reading status follows your folders: files in read_papers are "read", files only in queued_papers are "queued"
+.\.venv\Scripts\python -m vaurien_atlas.cli sync-library --dry-run
+.\.venv\Scripts\python -m vaurien_atlas.cli sync-library
+# Set a status by hand (IDs can be shortened to their first 6+ characters)
+.\.venv\Scripts\python -m vaurien_atlas.cli set-status --paper 09f8818b --status reading
+# Attach an edited (e.g. annotated) PDF to its paper, so it is recognised again
+.\.venv\Scripts\python -m vaurien_atlas.cli relink-pdf "C:\path\to\annotated.pdf" --paper 09f8818b
+# Readable review, then several decisions at once (short IDs from the listing)
+.\.venv\Scripts\python -m vaurien_atlas.cli review-list
+.\.venv\Scripts\python -m vaurien_atlas.cli review-decide --accept 8b298121,1c2d3e4f --reject 5a6b7c8d --with-links
+# Colour the Obsidian graph: purple read, orange to read, blue topics (close Obsidian first)
+.\.venv\Scripts\python -m vaurien_atlas.cli export-obsidian --include-proposed --graph-colors
+```
+
+`sync-library` recognises papers by content, so a file moved from the to-read folder to the read folder, or renamed, is still the same paper; its new path is recorded and the paper becomes read. `reading` and `deferred`, set by hand, are kept while a file stays in the to-read folder. An edited file whose new content matches a copy already imported is reattached to that paper automatically. Files not yet in the library, or edited files with no match, are only reported. `--with-links` applies a topic's decision to its proposed links. `review-list --json` prints the raw records. `--graph-colors` edits `.obsidian/graph.json`: it keeps all other settings and colour groups, saves a backup next to the file, and adds three groups based on the tags `vaurien/read`, `vaurien/to-read` and `vaurien/topic` that the export writes into each note.
 
 ## Personal data
 

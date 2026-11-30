@@ -188,8 +188,14 @@ class ObsidianExportTests(unittest.TestCase):
         self.assertTrue(any(n["type"] == "group" and n["label"].startswith("Cluster:") for n in canvas["nodes"]))
         topic_map = json.loads((self.root / "Maps" / "Topic map.canvas").read_text(encoding="utf-8"))
         self.assertEqual([n["color"] for n in topic_map["nodes"] if n["type"] == "file"], ["3"])
-        # The user moves a card: the map is no longer regenerated.
         path = self.root / "Maps" / "Paper map.canvas"
+        # Obsidian reformats a canvas it opens; that alone must not freeze the map.
+        reformatted = json.loads(path.read_text(encoding="utf-8"))
+        reformatted["edges"][0]["fromSide"] = "left"
+        path.write_text(json.dumps(reformatted, separators=(",", ":")), encoding="utf-8")
+        save_metadata(self.conn, str(self.paper.id), title="Retitled", first_author=None, year=None, source="manual")
+        self.assertIn("Maps/Paper map.canvas", self.export(include_proposed=True).updated)
+        # The user moves a card: the map is no longer regenerated.
         path.write_text(path.read_text(encoding="utf-8").replace('"x": 40', '"x": 41', 1), encoding="utf-8")
         save_metadata(self.conn, str(self.paper.id), title="Renamed", first_author=None, year=None, source="manual")
         report = self.export(include_proposed=True)
@@ -214,6 +220,8 @@ class ObsidianExportTests(unittest.TestCase):
         self.assertTrue(title.startswith(name))
         self.assertIn(title[len(name)], " ,(")
         self.assertFalse(name.endswith(("," , " ", "-")))
+        self.assertEqual(safe_filename(title, 120), "Pitman 2012 - Cooperative hunting behavior, prey selectivity "
+                                                    "and prey handling by pack ice killer whales")
 
     def test_cli_command(self):
         out = io.StringIO()

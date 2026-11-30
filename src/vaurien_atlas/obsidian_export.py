@@ -25,8 +25,10 @@ Safety rules, because the vault holds personal writing:
   `%% vaurien:end %%` (Obsidian comments, invisible in reading view). Anything
   written outside those markers survives every later export. The YAML
   frontmatter at the top is owned by the exporter and is rewritten.
-- Canvas maps have no markers: if you rearrange a map, it is no longer
-  regenerated (reported as "kept"); delete it to get a fresh one.
+- Canvas maps have no markers: if you move or resize cards, the map is no
+  longer regenerated (reported as "kept"); delete it to get a fresh one.
+  Opening a map in Obsidian reformats the file without moving cards, which
+  does not count as an edit.
 - Nothing is deleted unless it is a file the exporter created that is no
   longer needed *and* is byte-identical to what was last written.
 - Writes are atomic (temporary file, then replace), and `dry_run` writes nothing.
@@ -78,8 +80,21 @@ ORIGIN_LABELS = {"paper_claim": "paper claim", "background": "background", "inte
 _INVALID_FILENAME = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f]')
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 MAX_NAME_CHARS = 100
-# Canvas colour presets: 3 yellow (proposed), 4 green (accepted), 5 cyan (papers).
-PAPER_COLOR, ACCEPTED_COLOR, PROPOSED_COLOR = "5", "4", "3"
+# Colours chosen by the user: purple for papers already read, orange for papers
+# to read, blue for topics.
+READ_RGB, TO_READ_RGB, TOPIC_RGB = 0x8E44AD, 0xFF9800, 0x42A5F5
+# Canvas accepts hex colours as well as presets ("3" yellow, "4" green, used for topics,
+# which have their own map).
+READ_COLOR, TO_READ_COLOR = f"#{READ_RGB:06X}", f"#{TO_READ_RGB:06X}"
+ACCEPTED_COLOR, PROPOSED_COLOR = "4", "3"
+# Obsidian graph colour groups managed by `apply_graph_colors` (RGB as integers).
+GRAPH_GROUPS = [("tag:#vaurien/read", READ_RGB), ("tag:#vaurien/to-read", TO_READ_RGB),
+                ("tag:#vaurien/topic", TOPIC_RGB)]
+
+
+def reading_group(status: str) -> str:
+    """Two colours are enough to see progress: read, or still to read (queued, reading, deferred)."""
+    return "read" if status == "read" else "to-read"
 
 
 # ---------------------------------------------------------------------- text helpers
@@ -99,6 +114,9 @@ def safe_filename(name: str, limit: int = MAX_NAME_CHARS) -> str:
     if len(cleaned) > limit:
         cut = cleaned[:limit]
         cleaned = (cut.rsplit(" ", 1)[0] if " " in cut[limit // 2:] else cut).rstrip(" .,;-")
+        if cleaned.count("(") > cleaned.count(")"):
+            # Do not end on an unclosed bracket, e.g. "killer whales (Orcinus".
+            cleaned = cleaned[:cleaned.rfind("(")].rstrip(" .,;-")
     if not cleaned:
         cleaned = "Untitled"
     if cleaned.upper() in _RESERVED:
@@ -228,9 +246,13 @@ def _latest_analysis(connection: sqlite3.Connection, paper_id: str) -> dict | No
 
 
 def _pdf_location(connection: sqlite3.Connection, paper_id: str) -> tuple[str | None, str | None]:
-    """(file name, file URI) of the first recorded source path that still exists."""
+    """(file name, file URI) of the most recently recorded source path that still exists.
+
+    Newest first, so a file moved to another folder (and recorded by
+    sync-library or relink-pdf) is preferred over an older copy.
+    """
     paths = [row[0] for row in connection.execute(
-        "SELECT path FROM paper_sources WHERE paper_id=? ORDER BY position", (paper_id,))]
+        "SELECT path FROM paper_sources WHERE paper_id=? ORDER BY position DESC", (paper_id,))]
     for path in paths:
         if os.path.isfile(path):
             real = os.path.realpath(path)  # restores the file's real letter case on Windows
@@ -305,7 +327,8 @@ def _paper_note(paper: _Paper, lib: _Library) -> tuple[dict, str]:
     meta = paper.metadata or {}
     front = {"vaurien_id": paper.id, "vaurien_type": "paper", "reading_status": paper.reading_status,
              "analysis_status": analysis.get("analysis_status") if analysis else "not_analyzed",
-             "tags": ["vaurien/paper"]}
+             # The second tag drives the graph colours (see apply_graph_colors).
+             "tags": ["vaurien/paper", f"vaurien/{reading_group(paper.reading_status)}"]}
     for key in ("title", "first_author", "year"):
         if meta.get(key):
             front[key] = meta[key]
@@ -418,7 +441,17 @@ def _home_note(lib: _Library) -> tuple[dict, str]:
         "Write your own notes outside the generated blocks."]) + [""]
     lines += ["## Maps",
               f"- [[{EXPORT_FOLDER}/{PAPER_MAP}|Paper map]] — papers as cards, linked when they share topics",
-              f"- [[{EXPORT_FOLDER}/{TOPIC_MAP}|Topic map]] — topics, linked when they appear in the same paper", ""]
+              f"- [[{EXPORT_FOLDER}/{TOPIC_MAP}|Topic map]] — topics, linked when they appear in the same paper", "",
+              # One graph of everything is a tangle: this page and the maps link to every note.
+              # Paper notes link directly to linked papers, and topic notes to related topics,
+              # so a tag filter gives two clean, separate graphs.
+              "## Graph views",
+              "Open the graph view, paste one of these into **Filters → Search files**, then right-click "
+              "the graph tab and choose **Bookmark** to keep it.",
+              "- Papers only, linked when they share topics: `tag:#vaurien/paper`",
+              "- Topics only, linked when they appear in the same paper: `tag:#vaurien/topic`",
+              "- Papers and topics, without this page and the maps: `tag:#vaurien/paper OR tag:#vaurien/topic`",
+              ""]
     papers = sorted(lib.papers.values(), key=lambda p: p.name.casefold())
     queue = [p for p in papers if p.reading_status == "queued"]
     lines.append(f"## Reading queue ({len(queue)})")
@@ -463,10 +496,11 @@ def _components(nodes: list[str], pairs: dict[tuple[str, str], list[str]]) -> li
 
 
 def _canvas(groups: list[tuple[str, list[str]]], node_file, node_color, edges: list[tuple[str, str, str]],
-            width: int, height: int) -> str:
+            width: int, height: int, legend: str) -> str:
     """Lay groups out left to right in rows, each group a grid of file cards inside a labelled box."""
     gap, pad, row_limit = 60, 40, 2600
-    nodes, x, y, row_height = [], 0, 0, 0
+    nodes = [{"id": "legend", "type": "text", "text": legend, "x": 0, "y": -240, "width": 420, "height": 180}]
+    x, y, row_height = 0, 0, 0
     for index, (label, members) in enumerate(groups):
         columns = max(1, math.ceil(math.sqrt(len(members))))
         rows = math.ceil(len(members) / columns)
@@ -504,7 +538,10 @@ def _paper_map(lib: _Library) -> str:
         groups.append(("Not linked to other papers yet", alone))
     edges = [(a, b, f"{_plural(len(shared), 'shared topic')}: " + ", ".join(lib.topics[t].name for t in shared[:3])
               + (" ..." if len(shared) > 3 else "")) for (a, b), shared in sorted(pairs.items())]
-    return _canvas(groups, lambda p: f"{EXPORT_FOLDER}/{lib.papers[p].path}", lambda p: PAPER_COLOR, edges, 420, 300)
+    return _canvas(groups, lambda p: f"{EXPORT_FOLDER}/{lib.papers[p].path}",
+                   lambda p: READ_COLOR if reading_group(lib.papers[p].reading_status) == "read" else TO_READ_COLOR,
+                   edges, 420, 300, "**Paper map**\n- Purple card: read\n- Orange card: to read\n"
+                                    "- Line: the two papers share topics (listed on the line)")
 
 
 def _topic_map(lib: _Library) -> str:
@@ -518,7 +555,8 @@ def _topic_map(lib: _Library) -> str:
     edges = [(a, b, f"{len(shared)} papers" if len(shared) > 1 else "") for (a, b), shared in sorted(pairs.items())]
     return _canvas(groups, lambda t: f"{EXPORT_FOLDER}/{lib.topics[t].path}",
                    lambda t: PROPOSED_COLOR if lib.topics[t].status == "proposed" else ACCEPTED_COLOR,
-                   edges, 320, 200)
+                   edges, 320, 200, "**Topic map**\n- Green card: accepted topic\n- Yellow card: unreviewed proposal\n"
+                                    "- Line: the topics appear in the same paper\n- Box title: the papers of that group")
 
 
 def build_notes(connection: sqlite3.Connection, include_proposed: bool = False) -> dict[str, Any]:
@@ -530,6 +568,34 @@ def build_notes(connection: sqlite3.Connection, include_proposed: bool = False) 
     files.update({p.path: _paper_note(p, lib) for p in lib.papers.values()})
     files.update({t.path: _topic_note(t, lib) for t in lib.topics.values()})
     return files
+
+
+# ---------------------------------------------------------------------- graph colours
+
+def apply_graph_colors(vault: str | Path) -> bool:
+    """Add colour groups for read papers, papers to read and topics to Obsidian's graph settings.
+
+    This edits `.obsidian/graph.json`, which belongs to the user, so it runs only
+    when explicitly requested. It keeps every other setting and every colour
+    group not starting with `tag:#vaurien/`, saves a copy as
+    `graph.json.vaurien-backup` first, and returns True if anything changed.
+    Obsidian keeps settings in memory: close it before running, or the next
+    graph change in Obsidian may overwrite these groups.
+    """
+    path = Path(vault).resolve() / ".obsidian" / "graph.json"
+    if not path.parent.is_dir():
+        raise ValueError("not an Obsidian vault (no .obsidian folder)")
+    current = path.read_text(encoding="utf-8") if path.exists() else "{}"
+    data = json.loads(current)
+    ours = [{"query": query, "color": {"a": 1, "rgb": rgb}} for query, rgb in GRAPH_GROUPS]
+    kept = [g for g in data.get("colorGroups", []) if not str(g.get("query", "")).startswith("tag:#vaurien/")]
+    if data.get("colorGroups") == kept + ours:
+        return False
+    if path.exists():
+        _write_atomic(path.with_name("graph.json.vaurien-backup"), current)
+    data["colorGroups"] = kept + ours
+    _write_atomic(path, json.dumps(data, indent=2))
+    return True
 
 
 # ---------------------------------------------------------------------- writing
@@ -568,6 +634,15 @@ def _split_user_parts(text: str) -> tuple[str, str] | None:
     if begin == -1 or end == -1:
         return None
     return rest[:begin], rest[end + len(END):].removeprefix("\n")
+
+
+def _layout(canvas_text: str) -> list | None:
+    """The part of a canvas a user arranges: each card's ID, position and size."""
+    try:
+        nodes = json.loads(canvas_text).get("nodes", [])
+        return sorted((n["id"], n["x"], n["y"], n["width"], n["height"]) for n in nodes)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None  # unreadable: treat as edited and keep it
 
 
 def _write_atomic(path: Path, text: str) -> None:
@@ -612,8 +687,11 @@ def export_vault(connection: sqlite3.Connection, vault: str | Path, *, include_p
         if raw:
             if current == content:
                 report.unchanged.append(relative)
-            elif _sha(current) == owned[relative].get("sha256"):
-                writes[relative] = content  # unedited since our last export: safe to regenerate
+            elif _sha(current) == owned[relative].get("sha256") or _layout(current) == _layout(content):
+                # Unedited since our last export, or only reformatted: Obsidian rewrites a
+                # canvas it opens (different indentation, extra edge fields) without any
+                # card having moved. Either way the user's layout is not lost.
+                writes[relative] = content
                 report.updated.append(relative)
             else:
                 report.kept_edited.append(relative)  # rearranged by the user: keep their version

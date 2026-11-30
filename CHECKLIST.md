@@ -72,6 +72,16 @@
 - Obsidian presentation redesign: `Home.md` dashboard, `Maps/Paper map.canvas` and `Maps/Topic map.canvas` (cards in labelled clusters), paper notes named "Author Year - Title" with an "In brief" box, an Open PDF link, linked papers by shared topics and collapsed analysis sections, and topic notes with related topics. A rearranged map is kept, not regenerated. Live on the vault (backup `data/vault-backup-2026-11-30-b/`): old notes were replaced and an immediate second export changed nothing. The two Obsidian welcome notes had already been deleted in Obsidian before this export, and are in the first backup.
 - `rename-pdfs --folder F [--apply] [--undo]`: renames PDFs to "Author Year - Title.pdf" with a dry run by default. Only files inside the folder are renamed, only if their bytes match the registration, and never over an existing file. Database paths are updated and every rename is logged for undo. Dry run on the library: 3 renames proposed; the annotated Pitman PDF and the untitled SWAG PDF are skipped. Not applied; the user decides.
 
+- Roadmap step 1 (code). These run locally with no model calls:
+  - `settings.local.toml` support (database, vault, read and to-read folders), so `--db` and `--vault` are optional.
+  - `sync-library`: reading status follows the `LETTI` / `DA LEGGERE` folders, recognised by content. Moved files get their path recorded, and an edited file matching an imported copy is reattached to that paper.
+  - `set-status` and `relink-pdf`.
+  - Readable `review-list` with short IDs, and batch `review-decide --accept/--reject [--with-links]`.
+  - Paper tags `vaurien/read` / `vaurien/to-read`, coloured cards plus a legend in the paper map, and opt-in `export-obsidian --graph-colors`, which adds graph colour groups and keeps the user's settings and a backup. Colours chosen by the user: purple for read, orange for to read, blue for topics. Applied to the vault with Obsidian closed.
+  - The single graph of everything was a tangle, because Home and the maps link to every note. `Home.md` now lists tag filters for separate graph views: papers only (`tag:#vaurien/paper`) and topics only (`tag:#vaurien/topic`). The user created both as graph bookmarks in Obsidian and confirmed they work (2026-11-30).
+  - Canvas maps reformatted by Obsidian on opening are no longer treated as user-edited; only moved or resized cards are.
+  - Live: the sync reattached the annotated Pitman original in `DA LEGGERE` to the analysed paper, so the duplicate record no longer has a file and it can now be renamed. The other 22 PDFs in the two folders are reported as not yet in the library.
+
 ## Decisions
 
 - Build one local Python application; SQLite is the structured source of truth.
@@ -102,7 +112,7 @@ See [docs/agent-architecture.md](docs/agent-architecture.md) for the design and 
 
 - User: review the 17 proposed topics and 22 links (`review-list`, `review-decide`), then rerun `export-obsidian` to see accepted knowledge in the vault. This is also the first real test of topic quality. Optionally apply `rename-pdfs --apply`.
 - Then follow [docs/roadmap.md](docs/roadmap.md):
-  1. review and small fixes (readable review, `set-status`, `relink-pdf`, settings file);
+  1. review and small fixes (code done; the user's review remains);
   2. process the whole library;
   3. citation links and topic relations;
   4. evaluation;
@@ -113,7 +123,7 @@ See [docs/agent-architecture.md](docs/agent-architecture.md) for the design and 
 
 - Annotating a PDF (highlights, notes) changes its bytes, so the file no longer matches its registered fingerprint and the path cannot be re-registered. For the test, the annotated Pitman PDF was copied to the ignored `data/test-pdfs/` and imported as a new paper. A proper fix needs a decision on paper identity across annotated versions.
 - One PDF with skipped content is still uninvestigated. It is the SWAG paper (`1902.02476v2.pdf`): pypdf reports "Exceeded 5000 form XObject invocations".
-- Re-importing a paper keeps its first reading status, and there is no command to change it yet (roadmap step 1).
+- The duplicate Pitman record (`76e20513`, the original import before annotation) has no file or analysis left; it is hidden from exports but still in the database.
 
 ## Reproduce the privacy check
 

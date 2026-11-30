@@ -1,9 +1,11 @@
-# Example only: the application does not read this file yet.
-# Copy to settings.local.toml when configuration support is implemented.
-# Replace placeholders with paths on your computer; keep originals outside the repo.
+# Copy to settings.local.toml (ignored by git) and replace the placeholders with
+# paths on your computer. Relative paths are resolved against this repository.
+# Command-line options always override these values.
 [paths]
+# SQLite database used when --db is not given.
+database = "data/atlas.sqlite3"
+# Obsidian vault used by export-obsidian when --vault is not given.
+export_vault = "path/to/vault"
+# sync-library: papers in read_papers are marked read, those in queued_papers to read.
 read_papers = "path/to/read-papers"
 queued_papers = "path/to/queued-papers"
-database = "data/atlas.sqlite3"
-extracted_text = "data/extracted"
-export_vault = "path/to/isolated-test-vault"

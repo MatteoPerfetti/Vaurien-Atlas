@@ -19,6 +19,9 @@ tools the next one needs.
 
 ## Step 1. Review and small fixes (user + about 1 hour of code, no model cost)
 
+Status 2026-11-30: code done (items 2 to 5, plus folder-based reading status
+with `sync-library` and graph colours). The user's review (item 1) remains.
+
 1. **Review the proposals.** Run `review-list` and `review-decide`, then
    export again. This is the first human verdict on topic quality, and the
    accept and reject rates become an evaluation signal (step 4).
