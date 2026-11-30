@@ -31,7 +31,16 @@
 - Prepared a second, unrelated real PDF in the isolated test database: 21 pages extracted without a reported reader warning. No model analysis was run for this paper yet.
 - Diagnosed the partial live run locally: of 26 rejected quotations, 13 failed only because of line-end hyphenation in pypdf text, 1 also differed in case, 7 already matched (excluded because another quote of the same claim failed) and 5 were genuine paraphrases.
 - Quote matching now also tolerates line-end hyphenation and still records exact page text (policy `partial_review_v3`). Rechecked without a model call, the existing partial run has 33 source-matched and 6 pending quotations instead of 16 claims pending.
-- Phase 0: added a Claude provider (`anthropic-api`, default `claude-haiku-5-5`, adaptive thinking, `high` effort; server-side refusal fallbacks for Sonnet/Opus, which support them) as the default for analyst and mapper, and an `analysis-stats` command reporting matched/pending quotations, tokens, duration and estimated cost. Covered by simulated tests; no live Claude run yet.
+- Phase 0: added a Claude provider (`anthropic-api`, default `claude-haiku-5-5`, adaptive thinking, `high` effort; server-side refusal fallbacks for Sonnet/Opus, which support them) as the default for analyst and mapper, and an `analysis-stats` command reporting matched/pending quotations, tokens, duration and estimated cost. Covered by simulated tests.
+- Fixed token accounting: a rejected evidence repair previously discarded all usage; every request is now counted, and unknown stays unknown.
+- Phase 0 live baseline with `claude-haiku-5-5` (2026-11-30, test database):
+
+  | Paper | Status | Claims with matched quotes | Pending quotes | Tokens in / out | Cost | Time |
+  |---|---|---|---|---|---|---|
+  | SWA (ML, 12 pages) | partial | 23 (26 quotes) | 3 | 26,061 / 12,582 | $0.0089 | 56 s |
+  | Pitman 2011 (killer whales, 21 pages) | complete | 44 (44 quotes) | 0 | 32,312 / 19,214 | $0.0128 | 77 s |
+
+  Observations: all 5 pending quotations across two SWA runs are verbatim text cited on an adjacent page (1 vs 2, 10 vs 9); none were invented. The repair step cannot fix this because it only searches the cited page. Two runs on the same paper produced 38 and 25 claims, so evaluations need several runs per paper. Output tokens (including thinking) are about 70% of the cost. Earlier OpenAI run on SWA for reference: 24 claims matched, 6 pending.
 
 ## Decisions
 
@@ -48,7 +57,7 @@
 
 ## Agentic roadmap
 
-0. Single-call Claude baseline with metrics (implemented; live baseline pending).
+0. Single-call Claude baseline with metrics (done; see the baseline table above).
 1. Analyst agent: hand-written tool loop with `get_page`, `search_text`, `verify_quote` and `submit_analysis`; submission is rejected until quotations validate. Bounded turns.
 2. Tracing: `agent_runs` / `agent_steps` tables recording each turn, tool call, token count and stop reason.
 3. Mapper agent: tools to search accepted and proposed topics, read a topic and propose a link; read-only database access except staging proposals. Resolves name collisions with proposed topics.
@@ -57,7 +66,12 @@
 
 ## Next proposed task
 
-- Run the phase 0 baseline live: analyze both test papers with Claude (`analyze-pdf` with the default provider), then record `analysis-stats`. Requires Anthropic Console credits and `ANTHROPIC_API_KEY` or `ant auth login`. Then start phase 1. Investigate the PDF with skipped content separately.
+- Phase 1: hand-written analyst agent loop. `verify_quote` should report where a quotation actually occurs, so the agent can fix the adjacent-page errors seen in the baseline. Compare against the baseline table on the same two papers.
+
+## Known issues
+
+- Annotating a PDF (highlights, notes) changes its bytes, so the file no longer matches its registered fingerprint and the path cannot be re-registered. For the test, the annotated Pitman PDF was copied to the ignored `data/test-pdfs/` and imported as a new paper. A proper fix needs a decision on paper identity across annotated versions.
+- One PDF with skipped content is still uninvestigated.
 
 ## Reproduce the privacy check
 

@@ -177,8 +177,12 @@ def prepare_evidence_review(result: dict, pages: tuple[str, ...]) -> dict:
 
 
 def _repair_quotes(client: Any, *, model: str, draft: dict, pages: tuple[str, ...], issues: list,
-                   max_output_tokens: int) -> tuple[dict, Any]:
-    """Request one bounded repair and revalidate every resulting source quote."""
+                   max_output_tokens: int, usage_log: list) -> dict:
+    """Request one bounded repair and revalidate every resulting source quote.
+
+    Usage is appended to `usage_log` as soon as the request returns, so the
+    caller can count it even when the repair is then rejected.
+    """
     if len(issues) > 20:
         raise AnalysisValidationError("too many unverified quotations for one repair")
     page_numbers = sorted({issue["page"] for issue in issues})
@@ -186,9 +190,16 @@ def _repair_quotes(client: Any, *, model: str, draft: dict, pages: tuple[str, ..
     if len(payload) > 100_000:
         raise AnalysisValidationError("evidence repair input exceeds limit; no text was truncated")
     instruction = files("vaurien_atlas").joinpath(f"instructions/{REPAIR_VERSION}.txt").read_text(encoding="utf-8")
-    response = client.responses.create(model=model, instructions=instruction, input=payload,
-        max_output_tokens=max_output_tokens, store=False,
-        text={"format": {"type": "json_schema", "name": "evidence_repair", "strict": True, "schema": REPAIR_SCHEMA}})
+    try:
+        response = client.responses.create(model=model, instructions=instruction, input=payload,
+            max_output_tokens=max_output_tokens, store=False,
+            text={"format": {"type": "json_schema", "name": "evidence_repair", "strict": True, "schema": REPAIR_SCHEMA}})
+    except Exception:
+        # A request was sent but no usage came back, so its cost is unknown.
+        usage_log.append(None)
+        raise
+    # Record usage before validating: a repair that is later rejected was still billed.
+    usage_log.append(getattr(response, "usage", None))
     if getattr(response, "status", None) != "completed" or not response.output_text:
         raise AnalysisValidationError("evidence repair response incomplete or refused")
     try:
@@ -213,7 +224,7 @@ def _repair_quotes(client: Any, *, model: str, draft: dict, pages: tuple[str, ..
         draft[section][claim_index - 1]["evidence"][evidence_index - 1]["quote"] = quote
     if seen != expected:
         raise AnalysisValidationError("evidence repair did not cover all unverified quotations")
-    return validate_analysis(draft, pages), getattr(response, "usage", None)
+    return validate_analysis(draft, pages)
 
 
 def analyze_paper(client: Any, *, model: str, pages: tuple[str, ...], scope: str,
@@ -251,7 +262,8 @@ def analyze_paper(client: Any, *, model: str, pages: tuple[str, ...], scope: str
     # One failed citation must not discard unrelated, source-checked claims.
     unverified_claims = []
     repair_status = "not_needed"
-    repair_usage = None
+    # One usage entry per model request; None marks a request whose cost is unknown.
+    usage_log = [getattr(response, "usage", None)]
     repair_failure_type = None
     repair_attempted = False
     if issues:
@@ -260,8 +272,8 @@ def analyze_paper(client: Any, *, model: str, pages: tuple[str, ...], scope: str
             if any(not issue["repairable"] for issue in issues):
                 raise AnalysisValidationError("some evidence locations cannot be repaired automatically")
             repair_attempted = True
-            analysis, repair_usage = _repair_quotes(client, model=model, draft=deepcopy(analysis), pages=pages,
-                                                    issues=issues, max_output_tokens=max_output_tokens)
+            analysis = _repair_quotes(client, model=model, draft=deepcopy(analysis), pages=pages,
+                                      issues=issues, max_output_tokens=max_output_tokens, usage_log=usage_log)
             repair_status = "succeeded"
         except Exception as exc:
             # Keep unsupported claims separately for review, not as verified facts.
@@ -279,12 +291,11 @@ def analyze_paper(client: Any, *, model: str, pages: tuple[str, ...], scope: str
                 analysis[section] = retained
             analysis["unknowns"].append(f"{len(unverified_claims)} claim(s) have citations pending evidence review.")
             analysis = validate_analysis(analysis, pages)
-    # Missing usage remains unknown rather than being estimated.
-    usage = getattr(response, "usage", None)
+    # Sum every request, including a rejected repair. Missing usage stays unknown
+    # rather than being estimated.
     def total_tokens(name):
-        first = getattr(usage, name, None)
-        second = getattr(repair_usage, name, None) if repair_attempted else 0
-        return first + second if first is not None and second is not None else None
+        counts = [getattr(usage, name, None) for usage in usage_log]
+        return None if any(count is None for count in counts) else sum(counts)
     # With refusal fallbacks a different model can answer; record who actually did.
     served_model = getattr(response, "model", None)
     result = {"analysis": analysis, "analysis_status": "partial" if unverified_claims else "complete",
