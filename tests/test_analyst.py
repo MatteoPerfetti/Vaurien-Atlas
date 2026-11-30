@@ -158,6 +158,22 @@ class AnalystTests(unittest.TestCase):
         self.assertEqual(result["evidence_repair"]["failure_type"], "RuntimeError")
         self.assertIsNone(result["usage"]["input_tokens"])
 
+    def test_rejected_repair_still_counts_its_tokens(self):
+        # Regression: a live run lost all token counts because the repair was rejected.
+        draft = valid()
+        draft["findings"][0]["evidence"][0]["quote"] = "incorrect quotation"
+        repair = {"replacements": [{"section": "findings", "claim_index": 1,
+                                    "evidence_index": 1, "quote": "still invented"}]}
+        responses = iter(((draft, (100, 50)), (repair, (10, 5))))
+        def create(**kwargs):
+            value, (tokens_in, tokens_out) = next(responses)
+            return SimpleNamespace(status="completed", output_text=json.dumps(value),
+                                   usage=SimpleNamespace(input_tokens=tokens_in, output_tokens=tokens_out))
+        result = analyze_paper(SimpleNamespace(responses=SimpleNamespace(create=create)), model="test",
+                               pages=("Some supporting text here.",), scope="partial_text", extraction_limitations=[])
+        self.assertEqual(result["evidence_repair"]["status"], "failed")
+        self.assertEqual(result["usage"], {"input_tokens": 110, "output_tokens": 55})
+
     def test_invalid_page_is_unverified_without_guessing_or_repair_call(self):
         draft = valid()
         draft["findings"][0]["evidence"][0]["page"] = 99
