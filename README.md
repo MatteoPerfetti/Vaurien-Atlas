@@ -1,135 +1,99 @@
 # Vaurien Atlas
 
-A personal research and learning application for organizing papers, exploring topics and recording learning. It will support both curiosity-driven reading and professional development. The import, analysis and review workflows are experimental; the full application is not complete.
+Turn the folder of research papers you read into a living knowledge map in [Obsidian](https://obsidian.md), and get suggestions for what to read next, grounded in your own library, your goals and your CV.
 
-## Intended architecture
+You keep two folders of PDFs, one for papers you have read and one for papers to read. Vaurien Atlas watches them, and whenever you add a paper it does the following:
 
-One local Python application will start with a command-line interface and a workflow controller. SQLite will hold the authoritative structured records and processing state. Deterministic Python functions will handle predictable operations; bounded model calls will handle paper analysis and topic mapping separately.
+1. **Reads it.** It extracts the text, finds the title, and has a Claude agent write a short analysis: question, contributions, methods, findings and limitations. Every claim carries a quotation that is checked against the page.
+2. **Places it.** It links the paper to topics from [OpenAlex](https://openalex.org), an open catalogue of science with a topic hierarchy covering all fields.
+3. **Maps it.** It writes notes into your Obsidian vault:
+   - papers in purple (read) or orange (to read), topics in blue;
+   - Canvas maps of papers and topics;
+   - a Home dashboard with your reading queue.
+4. **Suggests what to read next.** A scout agent chooses among three sources:
+   - papers tied to your library by citations;
+   - papers found by [Undermind](https://undermind.ai) for your themes;
+   - its own OpenAlex searches.
 
-The initial workflow is: manual PDF import → identity and duplicate checks → text extraction → paper analysis → topic mapping → deterministic validation → selective semantic review → proposals for human review → accepted knowledge → Obsidian export. Source documents are untrusted data, never instructions to the application.
+   Every reason it gives must quote the paper's abstract, and your goal, notes or CV where it relies on them. Suggestions appear in red, and you can rate them.
+5. **Orders your reading queue.** Papers come after the ones they cite, then by your goals, each with a one-line reason.
+6. **Answers your questions in your own Claude.** A local MCP server lets Claude Code or Claude Desktop search your library, read analyses and citations, and save notes, using your subscription rather than API credits. Optionally, a Notion page keeps a digest of everything up to date.
 
-The paper analyst will extract source-backed questions, contributions, methods, limitations and findings, distinguishing paper claims from interpretation. The topic mapper will reuse established topics and propose evidenced links; co-occurrence alone does not establish a prerequisite. Proposed relationships will remain separate from accepted ones.
+Everything personal stays on your computer and out of git: the database, your vault, your CV and your goals.
 
-For now, day-to-day conversation and literature discovery are intended to happen in Codex/ChatGPT when the session has access to the local project and suitable search tools. They should use tested Python retrieval operations and keep suggested papers separate from the reading queue. This depends on the session's access and plan limits; it is not an autonomous background service. Paper analysis and topic mapping may use paid API calls. A later bounded literature scout could use an Undermind integration if its standalone availability, access and costs are verified first; the chat connector alone does not establish that Python can call it. A folder watcher will reuse the manual ingestion workflow once it is reliable. Learning planning begins as an on-demand workflow.
+## What you need
 
-Papers, topics, evidenced relationships, reading sessions, skill evidence, projects and goals, and processing runs will have explicit records. Reading status, demonstrated understanding, processing state and review status are distinct: reading a paper does not prove mastery.
+- Windows, macOS or Linux with **Python 3.11+**. The automatic watcher and the prompts window shortcut are Windows-only; elsewhere you run `watch` yourself.
+- An **Anthropic API key**, with pay-as-you-go credits. The default model is Claude Haiku. Analysing a paper costs about 1–2 cents and a suggestion refresh about 1–2 cents. A monthly ceiling ($3 by default) stops paid work when reached.
+- **Obsidian**, with a vault for the notes.
+- Optional: **Claude Code** with the Undermind connector, which adds Undermind to the suggestions, and a **CV PDF** for your reader profile.
 
-SQLite will remain the source of truth. A deterministic, one-way exporter will eventually generate linked paper and topic notes, navigation and a dashboard for Obsidian. Export will first be tested in an isolated vault; generated content and personal writing must have clear ownership, and repeat exports must preserve reflections. No unrestricted two-way sync is planned.
-
-Extraction and analysis should be cached with source fingerprints and model/instruction versions. Validation precedes selective review; claims require supporting passages, and unavailable cost or usage measurements stay unknown. Model configurations will be evaluated on representative papers, including unsupported claims, relationships, correction effort and cost.
-
-## Setup and use
-
-Python 3.10 or newer is required. From the repository in PowerShell:
+## Install and set up
 
 ```powershell
+git clone <this repository> "Vaurien Atlas"
+cd "Vaurien Atlas"
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -e .
-.\.venv\Scripts\python -c "import vaurien_atlas; print(vaurien_atlas.__file__)"
+# Asks for your two paper folders and your vault, then writes settings.local.toml and the database
+.\.venv\Scripts\python -m vaurien_atlas.cli init
 ```
 
-The editable installation links the package to the source directory so edits are visible without reinstalling. Installation requires the `pypdf` dependency and may require an internet connection. Run checks with `.\.venv\Scripts\python -m unittest discover -s tests -v`. See [CHECKLIST.md](CHECKLIST.md) for progress and the next proposed task.
-
-### Manual import
-
-After installing dependencies, create a local data directory and use a path to a PDF you want to register:
+Set your API key as a user environment variable named `ANTHROPIC_API_KEY`; never put it in the repository. Then:
 
 ```powershell
-New-Item -ItemType Directory -Force data
-.\.venv\Scripts\python -m vaurien_atlas.cli import-pdf "C:\path\to\paper.pdf" --db data\atlas.sqlite3 --status queued
+# Process every paper in your folders once and write the vault (asks for nothing; uses your credits)
+.\.venv\Scripts\python -m vaurien_atlas.cli update
+# Windows: start the watcher at log-in and add the "My prompts" desktop shortcut
+.\.venv\Scripts\python -m vaurien_atlas.cli autostart --install
+# Ask your own Claude about the library (Claude Code / Claude Desktop)
+.\.venv\Scripts\python -m vaurien_atlas.cli mcp-install
+# Check that everything is in place
+.\.venv\Scripts\python -m vaurien_atlas.cli status
 ```
 
-The command registers the file and extracts page text to the local database, keyed by file fingerprint and extractor version. A repeat import reuses cached extraction. Empty and very short pages are flagged for inspection; this heuristic does not prove extraction quality and there is no OCR. Encrypted, malformed or unreadable files are reported; a failed extraction is not cached, while an already registered paper remains in the database. Extraction reads the complete PDF into memory. The original file is not modified. The example settings file is not read by the command.
+On macOS or Linux, use `.venv/bin/python` and run `python -m vaurien_atlas.cli watch` in a terminal instead of `autostart`.
 
-The reader rejects and does not cache results when `pypdf` reports warnings; a prior extraction cache version is not reused. A small real-PDF check produced text and cache hits for three of four files; one was rejected because `pypdf` reported skipped form content. This is not a scientific accuracy or visual-layout evaluation.
+## Everyday use
 
-### Paper analyst with Claude (default)
+- **Add papers:** drop PDFs into your "to read" folder, and move them to "read" when you are done. The vault updates on its own.
+- **Tell the scout what you want:** open **Vaurien Atlas - My prompts** on the desktop (or run `python -m vaurien_atlas.cli prompts`).
+  - Write your goal.
+  - Add notes about themes you liked. The suggestions refresh a couple of minutes after each change.
+  - Rate suggestions as *useful*, *not for me* or *already known*.
+- **Weekly refresh:** a small dialog asks whether to refresh the suggestions. *No* keeps the current ones.
+- **Your profile:** to let the scout use your CV, set `cv` and `redact_names` in `settings.local.toml`.
+  - `profile-build --dry-run` shows exactly what would be sent. Name, contacts and addresses are removed first.
+  - `profile-build` then builds the profile.
 
-The default route calls Claude through the official Anthropic SDK and the paid Anthropic API, billed per token from prepaid Console credits; a Claude Pro/Max subscription does not cover these calls. Install the optional dependency with `.\.venv\Scripts\python -m pip install -e '.[claude]'`, then set `ANTHROPIC_API_KEY` in your environment or sign in with `ant auth login`. Never put the key in the repository. A spending limit in the Console is recommended.
+All commands are described in [docs/commands.md](docs/commands.md).
+
+## How it works
+
+- [docs/agent-architecture.md](docs/agent-architecture.md) covers the agents, their tools and guardrails, and why the pipeline itself is plain code rather than an agent.
+- [docs/evaluation-plan.md](docs/evaluation-plan.md) explains how the suggestions are measured.
+- [docs/roadmap.md](docs/roadmap.md) lists the next steps.
+- [docs/development-log.md](docs/development-log.md) is the project diary: decisions, measurements and live results.
+
+The project is also a hands-on study of agentic systems with Claude: a hand-written tool loop, deterministic validators as tools, tracing, budgets, prompt caching and evaluations. The code comments are written for learners.
+
+## Privacy and safety
+
+- Sent to Anthropic: the extracted text of your papers, your goal and notes, and your CV after redaction.
+- Sent to OpenAlex: paper titles and identifiers.
+- Sent to Undermind, through Claude Code: your goal and notes.
+- Text inside PDFs is treated as data, never as instructions. Agents can only propose, and every claim is checked against its source.
+- The exporter writes only inside `<vault>/Vaurien Atlas/` and never overwrites a note it did not create. Anything you write outside the generated blocks survives every export.
+- Keep PDFs, CVs, databases, logs and `settings.local.toml` out of git. The ignore rules help, but check `git status` before committing.
+
+## Development
 
 ```powershell
-.\.venv\Scripts\python -m vaurien_atlas.cli analyze-pdf "C:\path\to\paper.pdf" --db data\atlas.sqlite3
+.\.venv\Scripts\python -m unittest discover -s tests
 ```
 
-On a cache miss this sends the extracted text to Anthropic. It uses `claude-haiku-5-5`, the cheapest current Claude model ($0.10 input / $0.50 output per million tokens, roughly a cent or less per paper), with adaptive thinking at `high` effort and a 32,000-token output ceiling, since thinking counts toward that limit; the mapper uses 16,000. Only generated tokens are billed. Pass `--model claude-sonnet-5-5` ($2 / $10) or `--model claude-opus-5-5` ($4 / $20) to compare quality against cost; the model is part of the cache key, so each model's runs are kept apart. For Sonnet and Opus, server-side refusal fallbacks are enabled (`fallbacks: "default"`): if a safety classifier declines a request, for example a false positive on a biology paper, the API retries on a model Anthropic chooses for that category, and the result records it as `served_model`. Haiku 5.5 has no server-side fallback, so a decline there is reported as a `ClaudeResponseError` with its category; retry with another model if that happens. Only transient transport errors (rate limits, server errors, network) are retried, at most twice; a completed analysis is never re-requested automatically. Refusals, truncated outputs and API errors are reported with fixed labels only, never with provider messages. These settings are part of the analysis cache key. This is phase 0 of the agentic roadmap in [CHECKLIST.md](CHECKLIST.md): a single structured call per step that later tool-using agents will be measured against.
+The tests use fake model clients and never call a paid API or the network. See [AGENTS.md](AGENTS.md) for the conventions.
 
-`vaurien_atlas.analyst.analyze_paper` accepts any client with the shared `responses.create` shape (`claude_provider.ClaudeClient`, the OpenAI SDK or the ChatGPT plan adapter), an explicitly chosen model, numbered page texts as a tuple, scope and extraction limitations. It makes one analysis request without silent truncation, plus at most one targeted repair request if quotations fail source validation. Its schema separates paper claims, background and interpretations and requires supporting quotations. Local validation checks each quote appears on the stated page. Only extraction layout may differ: runs of whitespace, and words split by a hyphen at a line end (`equa-` + line break + `tion` matches `equation`). The exact page text is recorded; different words, letters, case, punctuation or page numbers are never silently repaired. On the first real paper about 80% of rejected quotations were such hyphenation artifacts. The repair call may propose replacement quotations from the same pages, and every replacement is rechecked. If support is still missing, the result is labeled `partial`: the affected claims are kept separately in `unverified_claims`, while the remaining analysis contains only source-matched quotations. The mapper requires explicit `--allow-partial` to use that subset. Neither a source match nor a partial result proves scientific accuracy; inspect the original paper. Instructions are versioned in `src/vaurien_atlas/instructions/`.
+## License
 
-The analyst has deterministic mocked tests and one live full-paper run, made through the ChatGPT plan route, that produced a partial result. The Claude route has simulated tests only and has not yet been run on a real paper. A scientific evaluation across representative papers has not been completed. Empty sections and unknowns are allowed. Treat outputs as proposals for review.
-
-Compare recorded runs with `.\.venv\Scripts\python -m vaurien_atlas.cli analysis-stats --db data\atlas.sqlite3`. It uses only local SQLite and shows each run's status, duration, source-matched and pending quotations (rechecked with the current matcher), tokens and an estimated cost at Anthropic list prices. Prices are hard-coded in `metrics.py` as of November 2026 and must be checked against the pricing page. Models without a price, and runs without token counts, show no estimate.
-
-### Paper analyst with OpenAI routes (alternative)
-
-An isolated ChatGPT plan sign-in smoke test is available separately from the API-key integration. Install its optional dependencies with `.\.venv\Scripts\python -m pip install -e '.[signin-test]'`, then run `.\.venv\Scripts\python tools\test_chatgpt_signin.py` in a network-enabled terminal. It opens a browser for explicit sign-in and consent, makes one short streamed request using a model returned for the account, and does not save credentials. The user reported a successful live smoke test; it does not connect the analyst or mapper to the ChatGPT plan. Model availability and plan usage limits apply.
-
-For the next isolated test, add `--analyst-schema` to that command. This sends a short synthetic page, requests the existing analyst JSON schema and verifies at least one exact quotation against that page. It tests response compatibility, not scientific accuracy or a real paper. It still requires a new browser sign-in because the smoke test does not save credentials.
-
-The OpenAI SDK for the API-key route is installed with `.\.venv\Scripts\python -m pip install -e '.[analyst]'`. The paper analyst also supports a first experimental ChatGPT plan integration. After installing `.[signin-test]`, use `--provider chatgpt-plan` with a model shown by the sign-in smoke test:
-
-```powershell
-.\.venv\Scripts\python -m vaurien_atlas.cli analyze-pdf "C:\path\to\paper.pdf" --db data\atlas.sqlite3 --model MODEL_FROM_TEST --provider chatgpt-plan
-```
-
-With `--provider chatgpt-plan` the model defaults to `gpt-6-luna`; no route falls back to another provider or to an API key. This route uses an OAuth client flow whose long-term support has not been verified, so treat it as fragile. On a cache miss the analyst opens the browser for authorization, sends the extracted text to OpenAI and processes a streamed structured response. The mapper also requires browser authorization for each call. Access and refresh tokens stay in memory; a new process needs a new sign-in. A stable opaque host ID, not a credential, is stored in `%LOCALAPPDATA%\VaurienAtlas\chatgpt_host_id`. An analyst cache hit requires no sign-in. Provider is part of the analyst cache key and saved result. The plan route does not support `max_output_tokens`; the application instead stops reading an excessively large response locally. This cannot guarantee a server-side output-token limit. The plan mapper has simulated tests but has not yet been evaluated live on papers from different domains.
-
-To use the separate paid API-key provider explicitly after installing the optional dependency and configuring `OPENAI_API_KEY`, run:
-
-```powershell
-.\.venv\Scripts\python -m vaurien_atlas.cli analyze-pdf "C:\path\to\paper.pdf" --db data\atlas.sqlite3 --model YOUR_MODEL --provider openai-api
-```
-
-Choose a model supported by your API account; this command sends extracted text to OpenAI and may incur charges. It prints the analysis, including source quotations, to the terminal. Do not put credentials in the repository. No visual reading or OCR is performed, and the declared scope refers to extracted text, not verified complete coverage.
-
-The database records the model, instruction version, input fingerprint, run status, elapsed time, available token counts and proposed result. Cost is estimated only for priced Claude models, from token counts and list prices, and remains unknown otherwise. Identical successful inputs, including partial drafts, are reused without a model call; pass `--retry-partial` to request a fresh analysis of a cached partial draft. Changes to the text, model name, provider settings, instructions, schema, scope, limits, quote-matching policy or extraction version invalidate the cache. A model alias can change behind the same name, so use a fixed model version when reproducibility matters. Failed calls are recorded without their error messages and are not cached. A run interrupted by process termination can remain `running`; it is not automatically retried or marked complete.
-
-### Review analysis evidence
-
-Use the run ID and extractor version reported by `analyze-pdf`. These operations use only local SQLite and never call a model:
-
-```powershell
-.\.venv\Scripts\python -m vaurien_atlas.cli analysis-show --db data\atlas.sqlite3 --run RUN_UUID --extractor-version EXTRACTOR_VERSION
-.\.venv\Scripts\python -m vaurien_atlas.cli evidence-list --db data\atlas.sqlite3 --run RUN_UUID --extractor-version EXTRACTOR_VERSION
-.\.venv\Scripts\python -m vaurien_atlas.cli page-show --db data\atlas.sqlite3 --run RUN_UUID --extractor-version EXTRACTOR_VERSION --page 3
-.\.venv\Scripts\python -m vaurien_atlas.cli evidence-decide --db data\atlas.sqlite3 --run RUN_UUID --extractor-version EXTRACTOR_VERSION --section findings --claim 1 --evidence 2 --action replace --page 3 --quote "exact text from the extracted page"
-```
-
-`evidence-list` separates source-matched evidence from pending quotations; its claim and evidence indices refer to the original unverified claims. Use `--action reject` without `--page` or `--quote` to discard an unsupported citation. `evidence-revise` can replace or reject a source-matched citation when it does not support the claim; its indices are 1-based positions in the current `analysis-show` output, and can change after an edit. If the last matched citation is removed, the claim leaves the source-matched subset. Each decision is stored locally with an audit history; it does not assert scientific accuracy. Existing partial runs can be inspected without a new model call; older runs did not record their extraction version, so use the version originally displayed for that run. There is no graphical interface or automatic semantic approval.
-
-### First paper record
-
-`vaurien_atlas.paper.Paper` assigns a UUID when created and keeps it when a record is copied with changed metadata or paths. Reading status is explicit, while analysis scope defaults to `not_analyzed`; neither implies mastery. Title, DOI, arXiv ID and source paths can be absent. Paths are references only and identifiers are not checked against external sources. The record does not detect duplicate papers or verify extraction coverage.
-
-`vaurien_atlas.storage` can initialize an empty SQLite database and save or retrieve paper records by UUID. The caller chooses the database path, creates its parent directory and closes the connection. Saving an existing ID replaces that complete record and its paths in one transaction; use a dedicated connection without unrelated pending changes. Initialization upgrades versions 1–5 to version 6. Existing topics are migrated as proposed because their review status was not recorded. No database is created until explicitly requested and the example settings are not yet read.
-
-`vaurien_atlas.ingestion.import_pdf` registers a PDF path and SHA-256 fingerprint, without modifying or copying the original. Identical bytes reuse a paper ID even under a different name; this preserves its existing reading status and retains old paths, including paths that may have moved. A previously registered path with changed contents is rejected for manual reconciliation. The header check is not full PDF validation; different versions of the same paper are not recognized as duplicates.
-
-### Topics and relationships
-
-`vaurien_atlas.knowledge` defines topics with a name, definition and aliases, and typed relationships: a paper covers a topic, or one topic is a prerequisite of or related to another. A prerequisite points from the prerequisite to the dependent topic. Each relationship needs a source passage, location, paper ID and provenance, and defaults to proposed for review. SQLite storage checks that referenced papers and topics exist. Validation does not establish whether a passage supports a claim or whether a location is accurate. A saved review status is a record, not yet an interactive review workflow.
-
-Topics also have proposed, accepted or rejected review status, defaulting to proposed. `storage.search_topics` returns at most 50 accepted candidates matching a literal substring of the name or an alias; it is a basic lexical lookup, with ASCII case-insensitive matching and case-sensitive matching for non-ASCII characters, not semantic retrieval. `topic_review.validate_proposal` checks a proposed relationship against existing records and an exact passage on a numbered page of a stored extraction. These checks do not prove semantic support or prevent overly broad conceptual links.
-
-### Propose and review topics
-
-After completing an analysis, note its run ID and extractor version printed by `analyze-pdf`. The following command sends the analysis and a bounded set of accepted topic candidates to the model, then stages proposals for review. `--query` can be repeated up to five times; without it the candidate set is empty. Select meaningful search terms because this first version does not automatically retrieve semantically similar topics.
-
-```powershell
-.\.venv\Scripts\python -m vaurien_atlas.cli map-topics --db data\atlas.sqlite3 --run RUN_UUID --extractor-version EXTRACTOR_VERSION --query feedback
-.\.venv\Scripts\python -m vaurien_atlas.cli review-list --db data\atlas.sqlite3
-.\.venv\Scripts\python -m vaurien_atlas.cli review-decide --db data\atlas.sqlite3 --kind topic --id TOPIC_UUID --decision accepted
-.\.venv\Scripts\python -m vaurien_atlas.cli review-decide --db data\atlas.sqlite3 --kind relationship --id RELATIONSHIP_UUID --decision accepted
-```
-
-Use `rejected` to reject a proposal. A topic must be accepted before a relationship to it can be accepted. A decision cannot yet be changed or edited through the CLI; inspect definitions and cited passages before deciding. For a partial analysis, mapping requires an explicit `--allow-partial` flag and uses only the source-matched subset; unverified claims are excluded. The mapper only proposes paper–topic links, not topic prerequisites or aliases, and its output is not automatically accepted. Quotes must occur in the saved analysis and on the corresponding extracted page, but human review is needed to judge meaning and topic specificity. The mapper uses the same provider routes and defaults as the analyst (Claude unless `--provider` says otherwise). Mapper calls are bounded and never re-requested automatically; only transient transport errors are retried on the Claude route. Their usage and failure records are not yet persisted or cached. No route and no biological-versus-engineering cluster quality has been evaluated with a real model.
-
-### Example settings
-
-[settings.example.toml](settings.example.toml) illustrates future paths for read and queued papers, local processing data and an isolated export vault. The application does not read settings yet, and no path is created or accessed by this example. Once configuration support exists, copy it to `settings.local.toml` and replace the placeholders with your own paths. That local file is ignored by Git; keep originals outside the repository and use a separate test vault before exporting to your existing vault. Relative-path resolution and validation will be defined when settings are implemented.
-
-## Personal data
-
-The repository is public. Keep PDFs, CVs, private notes, credentials, databases, extracted text and logs outside version control. The ignore rules provide a safeguard, not a guarantee: inspect `git status` and staged changes before committing. Original papers and the existing vault remain in their current locations.
-
-## test to run on VS Code per the mapper
-python -m vaurien_atlas.cli map-topics --db data\vaurien-first-test.sqlite3 --run a629276a-4061-4a63-a08b-058899b2771c --extractor-version pypdf:6.21.4:v2 --allow-partial
+[MIT](LICENSE)

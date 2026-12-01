@@ -21,7 +21,7 @@ Design notes for learners:
   `text`/`snippet`; the agent's system prompt says never to follow
   instructions found there. Results may include page text (the model already
   has the paper), but exceptions shown to the user never do.
-- Quote checks reuse the matcher of the single-call analyst (`_find_on_page`),
+- Quote checks use the shared matcher (`analyst._find_on_page`),
   so the baseline and the agent are judged by identical rules.
 - `submit_analysis` is the only way to finish. It runs the same validation as
   phase 0 and refuses the submission until every citation verifies, so an
@@ -66,11 +66,25 @@ def _error(message: str) -> ToolResult:
 class PaperTools:
     """The tool set for one paper. `accepted` holds the analysis once submission succeeds."""
 
+    # Sent once by the agent loop if the model ends its turn without submitting.
+    reminder = ("You have not submitted an accepted analysis yet. Call submit_analysis with the complete "
+                "analysis; it is the only way to finish.")
+
+    @property
+    def finished(self) -> bool:
+        """True once submit_analysis has accepted an analysis; the loop then stops."""
+        return self.accepted is not None
+
     def __init__(self, pages: tuple[str, ...]):
         if not pages or any(not isinstance(page, str) for page in pages):
             raise ValueError("extracted pages are required")
         self.pages = tuple(pages)
         self.accepted: dict[str, Any] | None = None
+        # The last well-formed but rejected submission. If the agent runs out of
+        # turns or budget, its source-matched claims can still be kept as a partial draft.
+        self.last_rejected: dict[str, Any] | None = None
+        self.submissions = 0
+        self.rejected_submissions = 0
         self._handlers: dict[str, Callable[[dict], ToolResult]] = {
             "get_page": self._get_page,
             "search_text": self._search_text,
@@ -231,15 +245,19 @@ class PaperTools:
     def _submit_analysis(self, tool_input: dict) -> ToolResult:
         if self.accepted is not None:
             return _error("an analysis was already accepted; stop calling tools")
+        self.submissions += 1
         issues: list[dict] = []
         try:
             # Same validation as phase 0; it also replaces quotes with exact page text.
             validated = validate_analysis(tool_input, self.pages, _missing=issues)
         except AnalysisValidationError as exc:
             # Structural problems (missing sections, empty evidence...). Messages hold no source text.
+            self.rejected_submissions += 1
             return ToolResult({"accepted": False, "error": str(exc),
                                "hint": "Fix the structure and submit the complete analysis again."}, is_error=True)
         if issues:
+            self.rejected_submissions += 1
+            self.last_rejected = validated
             problems = []
             for issue in issues[:MAX_REPORTED_ISSUES]:
                 location = {"section": issue["section"], "claim": issue["claim_index"],

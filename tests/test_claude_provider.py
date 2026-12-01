@@ -86,6 +86,12 @@ class ClaudeAdapterTests(unittest.TestCase):
             with self.subTest(reason=reason), self.assertRaises(ClaudeResponseError):
                 call(fake_client(message(reason), []))
 
+    def test_network_error_while_streaming_is_controlled(self):
+        # Seen live: httpx's ReadError escaped the SDK in the middle of a streamed answer.
+        read_error = type("ReadError", (Exception,), {"__module__": "httpx2._exceptions"})("socket closed")
+        with self.assertRaisesRegex(ClaudeResponseError, "connection interrupted"):
+            call(fake_client(read_error, []))
+
     def test_missing_credentials_get_a_clear_message(self):
         sdk_error = TypeError("Could not resolve authentication method. Expected one of api_key ...")
         with self.assertRaisesRegex(ClaudeResponseError, "ANTHROPIC_API_KEY"):

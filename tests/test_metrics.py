@@ -20,7 +20,7 @@ class MetricsTests(unittest.TestCase):
         self.sha = "b" * 64
         with self.conn:
             self.conn.execute("INSERT INTO file_fingerprints VALUES (?, ?)", (self.sha, str(paper.id)))
-            self.conn.execute("INSERT INTO extractions VALUES (?, ?, ?)",
+            self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, ?, ?)",
                               (self.sha, "reader-v1", json.dumps(["The equa-\ntion holds."])))
         self.paper_id = str(paper.id)
 
@@ -41,7 +41,7 @@ class MetricsTests(unittest.TestCase):
         analysis = {name: [] for name in SECTIONS}
         analysis.update(unknowns=[], extraction_limitations=[])
         claim = {"text": "Claim", "origin": "paper_claim", "evidence": [{"page": 1, "quote": "equation holds"}]}
-        self.add_run("completed", {"analysis": analysis, "analysis_status": "partial", "provider": "chatgpt-plan",
+        self.add_run("completed", {"analysis": analysis, "analysis_status": "partial", "provider": "anthropic-api",
             "unverified_claims": [{"section": "findings", "claim_index": 1, "claim": claim, "reason": "x"}],
             "usage": {"input_tokens": 2000, "output_tokens": 1000}})
         self.add_run("failed", failure="ClaudeResponseError")

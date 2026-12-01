@@ -32,7 +32,7 @@ class EvidenceReviewTests(unittest.TestCase):
             {"section": "findings", "claim_index": 1, "claim": claim, "reason": "unverified"}]}
         with self.conn:
             self.conn.execute("INSERT INTO file_fingerprints VALUES (?, ?)", (fingerprint, str(paper.id)))
-            self.conn.execute("INSERT INTO extractions VALUES (?, ?, ?)",
+            self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, ?, ?)",
                               (fingerprint, "v1", json.dumps(["valid quotation and another passage"])))
             self.conn.execute("""INSERT INTO analysis_runs
                 (id,paper_id,fingerprint,cache_key,model,instruction_version,status,started_at,result_json)

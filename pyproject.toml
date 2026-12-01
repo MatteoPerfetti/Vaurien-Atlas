@@ -4,16 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vaurien-atlas"
-version = "0.1.0"
-description = "A personal research and learning application"
+version = "0.2.0"
+description = "Turn a folder of research papers into an Obsidian knowledge map, with agents that analyse papers and suggest what to read next"
 readme = "README.md"
-requires-python = ">=3.10"
-dependencies = ["pypdf>=5,<7"]
-
-[project.optional-dependencies]
-claude = ["anthropic>=2.14,<3"]
-analyst = ["openai>=1,<3"]
-signin-test = ["openai>=1,<3", "PyJWT[crypto]>=2.8,<3"]
+license = "MIT"
+license-files = ["LICENSE"]
+# tomllib (settings) needs Python 3.11.
+requires-python = ">=3.11"
+dependencies = ["pypdf>=5,<7", "anthropic>=2.14,<3", "mcp>=2.3,<3"]
 
 [project.scripts]
 vaurien-atlas = "vaurien_atlas.cli:main"
