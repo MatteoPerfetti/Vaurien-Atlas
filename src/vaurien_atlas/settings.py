@@ -54,6 +54,11 @@ def load_settings(path: Path | None = None) -> dict[str, Any]:
     settings["redact_names"] = [n.strip() for n in names if n.strip()]
     if isinstance(profile.get("claude_cli"), str) and profile["claude_cli"].strip():
         settings["claude_cli"] = profile["claude_cli"]  # Claude Code executable, for Undermind
+    notion = data.get("notion", {})
+    if set(notion) - {"page"}:
+        raise ValueError(f"unknown settings in [notion]: {', '.join(sorted(set(notion) - {'page'}))}")
+    if isinstance(notion.get("page"), str) and notion["page"].strip():
+        settings["notion_page"] = notion["page"].strip()  # page rewritten with the library digest
     goals = profile.get("goals")
     if isinstance(goals, str) and goals.strip():
         settings["goals"] = " ".join(goals.split())

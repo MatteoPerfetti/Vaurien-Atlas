@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 # tomllib (settings) needs Python 3.11.
 requires-python = ">=3.11"
-dependencies = ["pypdf>=5,<7", "anthropic>=2.14,<3"]
+dependencies = ["pypdf>=5,<7", "anthropic>=2.14,<3", "mcp>=2.3,<3"]
 
 [project.scripts]
 vaurien-atlas = "vaurien_atlas.cli:main"

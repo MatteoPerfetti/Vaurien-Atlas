@@ -154,3 +154,36 @@ def status(settings: dict) -> list[tuple[bool, str]]:
         state = task.stdout.strip()
         checks.append((bool(state), f"watcher task: {state or 'not installed (autostart --install)'}"))
     return checks
+
+
+def mcp_install(run: Callable = subprocess.run, appdata: str | None = None) -> list[str]:
+    """Register the MCP server with Claude Code (user scope) and, if installed, Claude Desktop.
+
+    Claude Desktop keeps its servers in claude_desktop_config.json; the file is
+    backed up before the "vaurien-atlas" entry is added, and other entries are
+    left untouched. Returns what was done.
+    """
+    import json
+    from .undermind import find_claude_cli
+    python = str(REPOSITORY / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
+    done = []
+    cli = find_claude_cli()
+    if cli:
+        run([cli, "mcp", "remove", "vaurien-atlas", "--scope", "user"], capture_output=True, text=True)
+        result = run([cli, "mcp", "add", "vaurien-atlas", "--scope", "user", "--", python, "-m",
+                      "vaurien_atlas.mcp_server"], capture_output=True, text=True)
+        done.append("Claude Code: registered" if result.returncode == 0 else "Claude Code: registration failed")
+    folder = Path(appdata or os.environ.get("APPDATA", "")) / "Claude"
+    if folder.is_dir():
+        config = folder / "claude_desktop_config.json"
+        current = config.read_text(encoding="utf-8") if config.exists() else "{}"
+        data = json.loads(current or "{}")
+        if config.exists():
+            (folder / "claude_desktop_config.json.vaurien-backup").write_text(current, encoding="utf-8")
+        data.setdefault("mcpServers", {})["vaurien-atlas"] = {"command": python,
+                                                             "args": ["-m", "vaurien_atlas.mcp_server"]}
+        config.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        done.append("Claude Desktop: registered (restart Claude Desktop)")
+    if not done:
+        raise ValueError("neither Claude Code nor Claude Desktop was found")
+    return done

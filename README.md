@@ -17,6 +17,7 @@ You keep two folders of PDFs, one for papers you have read and one for papers to
 
    Every reason it gives must quote the paper's abstract, and your goal, notes or CV where it relies on them. Suggestions appear in red, and you can rate them.
 5. **Orders your reading queue.** Papers come after the ones they cite, then by your goals, each with a one-line reason.
+6. **Answers your questions in your own Claude.** A local MCP server lets Claude Code or Claude Desktop search your library, read analyses and citations, and save notes, using your subscription rather than API credits. Optionally, a Notion page keeps a digest of everything up to date.
 
 Everything personal stays on your computer and out of git: the database, your vault, your CV and your goals.
 
@@ -45,6 +46,8 @@ Set your API key as a user environment variable named `ANTHROPIC_API_KEY`; never
 .\.venv\Scripts\python -m vaurien_atlas.cli update
 # Windows: start the watcher at log-in and add the "My prompts" desktop shortcut
 .\.venv\Scripts\python -m vaurien_atlas.cli autostart --install
+# Ask your own Claude about the library (Claude Code / Claude Desktop)
+.\.venv\Scripts\python -m vaurien_atlas.cli mcp-install
 # Check that everything is in place
 .\.venv\Scripts\python -m vaurien_atlas.cli status
 ```

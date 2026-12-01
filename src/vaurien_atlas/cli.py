@@ -56,11 +56,26 @@ def redirect_output_to_log(path: Path) -> None:
 
 
 def _export_after_suggest(connection, args) -> None:
-    """Refresh the vault after suggestions change, if one is configured."""
+    """Refresh the vault (and the Notion page, if configured) after the library or suggestions change."""
     vault = args.settings.get("export_vault")
     if vault:
         from vaurien_atlas.obsidian_export import export_vault
         export_vault(connection, vault, include_proposed=True, goals=args.settings.get("goals"))
+    _sync_notion(connection, args)
+
+
+def _sync_notion(connection, args, force: bool = False) -> str:
+    """Rewrite the Notion page when the digest changed; never fails the calling command."""
+    if not args.settings.get("notion_page"):
+        return "no Notion page configured"
+    from vaurien_atlas.notion_digest import sync
+    try:
+        result = sync(connection, args.db, args.settings["notion_page"], goals=args.settings.get("goals"),
+                      cli=args.settings.get("claude_cli"), force=force)
+    except Exception as exc:  # noqa: BLE001 - Notion is a copy; the database and vault are already up to date
+        result = f"not updated ({_describe_failure(exc)})"
+    print(f"  Notion page: {result}")
+    return result
 
 
 def _run_scout(connection, args, max_cost: float | None = None) -> dict:
@@ -227,6 +242,11 @@ def _setup_command(args) -> int:
                 print(f"  {line}")
             print("Next: set ANTHROPIC_API_KEY, run `update` once, then `autostart --install` (Windows).")
             return 0
+        if args.command == "mcp-install":
+            for line in onboarding.mcp_install():
+                print(f"  {line}")
+            print("Then ask Claude, e.g. 'Using vaurien-atlas, which paper should I read next and why?'")
+            return 0
         if args.command == "autostart":
             onboarding.autostart(install=args.install)
             print(f"Watcher task '{onboarding.TASK_NAME}' and the desktop shortcut "
@@ -249,8 +269,8 @@ def main(argv: list[str] | None = None) -> int:
         prog="vaurien-atlas", formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Turn your paper folders into an Obsidian knowledge map, with reading suggestions.",
         epilog="""Commands by purpose (details: docs/commands.md):
-  setup        init, status, autostart
-  every day    update, watch, prompts, suggest, plan-reading, export-obsidian
+  setup        init, status, autostart, mcp-install
+  every day    update, watch, prompts, suggest, plan-reading, export-obsidian, export-notion
   your profile profile-build
   library      sync-library, set-status, set-title, relink-pdf, rename-pdfs, link-openalex, link-citations,
                extract-titles
@@ -397,6 +417,10 @@ def main(argv: list[str] | None = None) -> int:
     suggest.add_argument("--candidates-only", action="store_true",
                          help="only list the checked candidates from OpenAlex (free, nothing stored)")
     suggest.add_argument("--max-cost", type=float, help="ceiling in USD for the scout (default 0.08)")
+    notion = sub.add_parser("export-notion", help="rewrite your Notion page with the library digest")
+    notion.add_argument("--db")
+    notion.add_argument("--force", action="store_true", help="push even if nothing changed")
+    notion.add_argument("--print", action="store_true", help="only print the digest; send nothing")
     planner = sub.add_parser("plan-reading", help="order the to-read papers: which to read first, and why")
     planner.add_argument("--db")
     planner.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
@@ -424,8 +448,9 @@ def main(argv: list[str] | None = None) -> int:
     choice.add_argument("--install", action="store_true")
     choice.add_argument("--remove", action="store_true")
     sub.add_parser("status", help="check settings, API key, database, watcher and optional parts")
+    sub.add_parser("mcp-install", help="let your own Claude (Code or Desktop) answer questions about the library")
     args = parser.parse_args(argv)
-    if args.command in ("init", "autostart", "status"):
+    if args.command in ("init", "autostart", "status", "mcp-install"):
         return _setup_command(args)
     # Paths not given on the command line come from settings.local.toml, if present.
     try:
@@ -513,6 +538,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  skipped {Path(entry['path']).name}: {entry['reason']}")
                     print(f"Update done: {len(report['processed'])} processed, cost ${report['cost_usd']:.4f}"
                           + (f"; vault {report['vault']}" if "vault" in report else ""))
+                    _sync_notion(connection, args)
                     return report
 
                 if args.command == "update":
@@ -641,6 +667,14 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.command == "suggest":
                 return _suggest(connection, args)
+            if args.command == "export-notion":
+                if args.print:
+                    from vaurien_atlas.notion_digest import build_digest
+                    sys.stdout.reconfigure(encoding="utf-8")
+                    print(build_digest(connection, args.settings.get("goals")))
+                    return 0
+                result = _sync_notion(connection, args, force=args.force)
+                return 0 if result in ("updated", "unchanged") else 2
             if args.command == "plan-reading":
                 from vaurien_atlas.paper_metadata import display_name, get_metadata
                 plan = _plan(connection, args, force=args.force)
