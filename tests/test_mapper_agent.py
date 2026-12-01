@@ -51,7 +51,7 @@ class MapperAgentTests(unittest.TestCase):
         sha = "c" * 64
         with self.conn:
             self.conn.execute("INSERT INTO file_fingerprints VALUES (?, ?)", (sha, str(self.paper.id)))
-            self.conn.execute("INSERT INTO extractions VALUES (?, ?, ?)", (sha, "test", json.dumps(PAGES)))
+            self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, ?, ?)", (sha, "test", json.dumps(PAGES)))
             self.conn.execute("""INSERT INTO analysis_runs
                 (id,paper_id,fingerprint,cache_key,model,instruction_version,status,started_at,result_json)
                 VALUES (?, ?, ?, 'key', 'test', 'v1', 'completed', 'now', ?)""",

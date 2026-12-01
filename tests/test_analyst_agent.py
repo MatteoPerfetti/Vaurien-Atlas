@@ -87,12 +87,12 @@ class AgentWorkflowTests(unittest.TestCase):
         self.sha = "b" * 64
         with self.conn:
             self.conn.execute("INSERT INTO file_fingerprints VALUES (?, ?)", (self.sha, str(self.paper.id)))
-            self.conn.execute("INSERT INTO extractions VALUES (?, ?, ?)", (self.sha, "test", json.dumps(PAGES)))
+            self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, ?, ?)", (self.sha, "test", json.dumps(PAGES)))
 
     def run_mode(self, factory, mode, **extra):
         return run_analysis(self.conn, factory, paper_id=self.paper.id, fingerprint=self.sha, pages=PAGES,
                             extractor_version="test", model="claude-haiku-5-5", scope="full_text",
-                            extraction_limitations=["Text only."], provider="anthropic-api",
+                            extraction_limitations=["Text only."],
                             max_output_tokens=32_000, mode=mode, **extra)
 
     def test_agent_run_is_stored_traced_and_cached(self):
@@ -136,12 +136,6 @@ class AgentWorkflowTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT status, turns, input_tokens FROM agent_runs").fetchone(),
                          ("no_submission", 2, 2000))
 
-    def test_agent_requires_claude(self):
-        with self.assertRaises(ValueError):
-            run_analysis(self.conn, lambda: None, paper_id=self.paper.id, fingerprint=self.sha, pages=PAGES,
-                         extractor_version="test", model="m", scope="full_text", extraction_limitations=[],
-                         provider="openai-api", mode="agent")
-
 
 class AgentCliTests(unittest.TestCase):
     def test_analyze_pdf_agent_flag(self):
@@ -161,8 +155,6 @@ class AgentCliTests(unittest.TestCase):
             self.assertIn("Agent: finished after 2 turns", out.getvalue())
             self.assertIn("agent-trace --run", out.getvalue())
             with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(main(["analyze-pdf", str(pdf), "--db", db, "--agent",
-                                       "--provider", "openai-api", "--model", "x"]), 2)
                 self.assertEqual(main(["analyze-pdf", str(pdf), "--db", db, "--max-cost", "0.05"]), 2)
 
 

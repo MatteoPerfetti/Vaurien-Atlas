@@ -176,6 +176,32 @@ def prepare_evidence_review(result: dict, pages: tuple[str, ...]) -> dict:
     return result
 
 
+_REFERENCE_HEADING = re.compile(r"(?im)^[ \t]*(?:\d+[.)]?[ \t]*)?(references|bibliography|literature cited|works cited)[ \t]*$")
+
+
+def drop_reference_list(pages: tuple[str, ...], max_chars: int) -> tuple[tuple[str, ...], tuple[int, int] | None]:
+    """For a paper over the input limit, blank the final reference list; returns (pages, omitted page range).
+
+    Long reviews spend a quarter of their text on references, which the
+    analyst does not need. Only papers over the limit are changed, so every
+    other analysis (and its cache key) stays as it was. The heading must be in
+    the second half of the paper; pages keep their numbers so citations still
+    point at the right page. If the paper still does not fit, nothing is
+    changed and the analysis refuses it as before: text is never truncated
+    silently.
+    """
+    if sum(len(p) for p in pages) <= max_chars:
+        return pages, None
+    for index in range(len(pages) // 2, len(pages)):
+        match = _REFERENCE_HEADING.search(pages[index])
+        if match:
+            trimmed = pages[:index] + (pages[index][:match.start()],) + ("",) * (len(pages) - index - 1)
+            if sum(len(p) for p in trimmed) <= max_chars:
+                return trimmed, (index + 1, len(pages))
+            break
+    return pages, None
+
+
 def check_analysis_inputs(*, model: str, pages: tuple[str, ...], scope: str, extraction_limitations: list[str],
                           max_input_chars: int, max_output_tokens: int) -> None:
     """Bound the request without silently discarding paper content (shared with the agent)."""

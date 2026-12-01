@@ -21,7 +21,7 @@ class TopicReviewTests(unittest.TestCase):
         self.sha = "a" * 64
         with self.conn:
             self.conn.execute("INSERT INTO file_fingerprints VALUES (?, ?)", (self.sha, str(self.paper.id)))
-            self.conn.execute("INSERT INTO extractions VALUES (?, ?, ?)", (self.sha, "test", json.dumps(["Evidence for control."])))
+            self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, ?, ?)", (self.sha, "test", json.dumps(["Evidence for control."])))
 
     def test_status_and_search_only_accepted_candidates(self):
         topic = Topic("Control", "Definition", ("feedback",))
@@ -65,4 +65,4 @@ class TopicReviewTests(unittest.TestCase):
         conn.commit()
         initialize_database(conn)
         self.assertEqual(conn.execute("SELECT review_status FROM topics WHERE id=?", (topic_id,)).fetchone()[0], "proposed")
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)

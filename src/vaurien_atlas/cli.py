@@ -21,51 +21,30 @@ from vaurien_atlas.paper import ReadingStatus
 from vaurien_atlas.claude_provider import DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL
 from vaurien_atlas.storage import initialize_database, open_database
 
-PROVIDERS = ("anthropic-api", "openai-api", "chatgpt-plan")
-# Each route has its own model names; the paid OpenAI API has no safe default.
-DEFAULT_MODELS = {"anthropic-api": CLAUDE_DEFAULT_MODEL, "chatgpt-plan": "gpt-6-luna"}
 
 
 def _resolve_model(args) -> str:
-    """Use the explicit --model, or the default for the chosen provider."""
-    model = args.model or DEFAULT_MODELS.get(args.provider)
-    if not model:
-        raise ValueError(f"--model is required for the {args.provider} provider")
-    return model
+    """Use the explicit --model, or the default Claude model."""
+    return args.model or CLAUDE_DEFAULT_MODEL
 
 
-def _make_client(provider: str, model: str):
-    """Construct an external model client; called only when a model call is needed.
-
-    No route falls back to another: a Claude run never uses an OpenAI key and vice versa.
-    """
-    if provider == "anthropic-api":
-        from vaurien_atlas.claude_provider import create_client
-        return create_client()
-    if provider == "chatgpt-plan":
-        from vaurien_atlas.chatgpt_plan import sign_in
-        return sign_in(model)
-    try:
-        from openai import OpenAI
-    except ImportError as exc:
-        raise ValueError("OpenAI SDK not installed; install the analyst extra") from exc
-    return OpenAI(max_retries=0, timeout=120.0)
+def _make_client(model: str):
+    """Construct the Claude client; called only when a model call is needed (a cache hit needs no key)."""
+    from vaurien_atlas.claude_provider import create_client
+    return create_client()
 
 
-def _max_output_tokens(provider: str, *, mapper: bool) -> int:
+def _max_output_tokens(*, mapper: bool) -> int:
     """Claude counts thinking toward the output limit, so it needs a larger budget."""
-    if provider == "anthropic-api":
-        from vaurien_atlas.claude_provider import ANALYST_MAX_OUTPUT_TOKENS, MAPPER_MAX_OUTPUT_TOKENS
-        return MAPPER_MAX_OUTPUT_TOKENS if mapper else ANALYST_MAX_OUTPUT_TOKENS
-    return 3000 if mapper else 4000
+    from vaurien_atlas.claude_provider import ANALYST_MAX_OUTPUT_TOKENS, MAPPER_MAX_OUTPUT_TOKENS
+    return MAPPER_MAX_OUTPUT_TOKENS if mapper else ANALYST_MAX_OUTPUT_TOKENS
 
 
 def _describe_failure(exc: Exception) -> str:
     """Show messages only from our controlled error classes, never raw provider errors."""
     from vaurien_atlas.analyst import AnalysisValidationError
-    from vaurien_atlas.chatgpt_plan import PlanAuthError, PlanResponseError
     from vaurien_atlas.claude_provider import ClaudeResponseError
-    if isinstance(exc, (AnalysisValidationError, PlanAuthError, PlanResponseError, ClaudeResponseError)):
+    if isinstance(exc, (AnalysisValidationError, ClaudeResponseError)):
         return f"{type(exc).__name__}: {exc}"
     return type(exc).__name__
 
@@ -220,10 +199,57 @@ class RefreshPrompter:
             print(f"  refresh failed: {_describe_failure(exc)}")
 
 
+def _ask(prompt: str, given: str | None) -> str:
+    """Use the option if given, otherwise ask on the terminal."""
+    while not given:
+        given = input(f"{prompt}: ").strip().strip('"')
+    return given
+
+
+def _setup_command(args) -> int:
+    """init, autostart and status work before (or without) a configured database."""
+    from vaurien_atlas import onboarding
+    try:
+        if args.command == "init":
+            print("Vaurien Atlas setup. Paper folders are created if missing; the vault must exist.")
+            done = onboarding.init(read=_ask("Folder of papers you have read", args.read),
+                                   queued=_ask("Folder of papers to read", args.queued),
+                                   vault=_ask("Your Obsidian vault folder", args.vault),
+                                   database=args.db, goals=args.goal, force=args.force)
+            for line in done:
+                print(f"  {line}")
+            print("Next: set ANTHROPIC_API_KEY, run `update` once, then `autostart --install` (Windows).")
+            return 0
+        if args.command == "autostart":
+            onboarding.autostart(install=args.install)
+            print(f"Watcher task '{onboarding.TASK_NAME}' and the desktop shortcut "
+                  + ("installed and started." if args.install else "removed."))
+            return 0
+        from vaurien_atlas.settings import load_settings
+        checks = onboarding.status(load_settings())
+        for ok, message in checks:
+            print(f"  {'ok ' if ok else '-- '} {message}")
+        return 0 if all(ok for ok, _ in checks[:6]) else 1
+    except (OSError, ValueError) as exc:
+        print(f"{args.command} failed: {exc}", file=sys.stderr)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse a manual import or analysis command and report its result."""
     # Define arguments for each operation; neither command watches folders.
-    parser = argparse.ArgumentParser(prog="vaurien-atlas")
+    parser = argparse.ArgumentParser(
+        prog="vaurien-atlas", formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Turn your paper folders into an Obsidian knowledge map, with reading suggestions.",
+        epilog="""Commands by purpose (details: docs/commands.md):
+  setup        init, status, autostart
+  every day    update, watch, prompts, suggest, export-obsidian
+  your profile profile-build
+  library      sync-library, set-status, set-title, relink-pdf, rename-pdfs, link-openalex, link-citations,
+               extract-titles
+  one paper    import-pdf, process-pdf, analyze-pdf
+  inspect      agent-trace, analysis-stats, analysis-show, page-show
+  review       review-list, review-decide, evidence-list, evidence-decide, evidence-revise, map-topics""")
     sub = parser.add_subparsers(dest="command", required=True)
     command = sub.add_parser("import-pdf", help="register and extract one PDF")
     command.add_argument("pdf", help="path to the original PDF")
@@ -232,13 +258,10 @@ def main(argv: list[str] | None = None) -> int:
     analyze = sub.add_parser("analyze-pdf", help="analyze a previously imported PDF using a model")
     analyze.add_argument("pdf", help="path previously registered with import-pdf")
     analyze.add_argument("--db", help="existing SQLite database path")
-    analyze.add_argument("--provider", choices=PROVIDERS, default="anthropic-api",
-                         help="model route (default: anthropic-api)")
-    analyze.add_argument("--model", help=f"model name (default: {CLAUDE_DEFAULT_MODEL} for anthropic-api, "
-                         "gpt-6-luna for chatgpt-plan; required for openai-api)")
+    analyze.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
     analyze.add_argument("--retry-partial", action="store_true", help="rerun a cached partial analysis")
     analyze.add_argument("--agent", action="store_true",
-                         help="use the tool-using analyst agent instead of a single call (anthropic-api only)")
+                         help="use the tool-using analyst agent instead of a single call")
     analyze.add_argument("--max-cost", type=float, help="agent cost ceiling in USD for this run (default 0.10)")
     analyze.add_argument("--fresh", action="store_true",
                          help="ignore the cache and make a new paid run (e.g. to measure run-to-run variability)")
@@ -292,12 +315,11 @@ def main(argv: list[str] | None = None) -> int:
     mapping.add_argument("--db")
     mapping.add_argument("--run", required=True, help="completed analysis run UUID")
     mapping.add_argument("--extractor-version", required=True, help="version used for the analysis source")
-    mapping.add_argument("--provider", choices=PROVIDERS, default="anthropic-api")
-    mapping.add_argument("--model", help="model name (defaults as for analyze-pdf)")
+    mapping.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
     mapping.add_argument("--query", action="append", default=[], help="literal candidate search; may be repeated")
     mapping.add_argument("--allow-partial", action="store_true", help="explicitly map only source-matched claims from a partial analysis")
     mapping.add_argument("--agent", action="store_true",
-                         help="use the mapper agent, which searches all topics itself (anthropic-api only)")
+                         help="use the mapper agent, which searches all topics itself")
     mapping.add_argument("--max-cost", type=float, help="agent cost ceiling in USD for this run (default 0.05)")
     stats = sub.add_parser("analysis-stats", help="compare recorded analysis runs (local only, no model call)")
     stats.add_argument("--db")
@@ -327,6 +349,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             command_parser.add_argument("--interval", type=float, default=30.0, help="seconds between checks")
             command_parser.add_argument("--log", help="append output to this file (for running hidden at log-in)")
+    cite = sub.add_parser("link-citations", help="find which library papers cite each other (OpenAlex, free)")
+    cite.add_argument("--db")
     link = sub.add_parser("link-openalex", help="match papers on OpenAlex and import their topics and keywords")
     link.add_argument("--db")
     link.add_argument("--force", action="store_true", help="look up papers already linked again")
@@ -380,7 +404,21 @@ def main(argv: list[str] | None = None) -> int:
     trace = sub.add_parser("agent-trace", help="show what an agent did, turn by turn (local only)")
     trace.add_argument("--db")
     trace.add_argument("--run", required=True, help="agent run UUID, or the analysis run it produced or mapped")
+    setup = sub.add_parser("init", help="first-time setup: folders, vault, settings file and database")
+    setup.add_argument("--read", help="folder of papers you have read")
+    setup.add_argument("--queued", help="folder of papers to read")
+    setup.add_argument("--vault", help="your Obsidian vault folder")
+    setup.add_argument("--db", default="data/atlas.sqlite3", help="database path (default data/atlas.sqlite3)")
+    setup.add_argument("--goal", help="optional: what you want to do, for the reading scout")
+    setup.add_argument("--force", action="store_true", help="replace an existing settings.local.toml")
+    auto = sub.add_parser("autostart", help="Windows: start the watcher at log-in and add the prompts shortcut")
+    choice = auto.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--install", action="store_true")
+    choice.add_argument("--remove", action="store_true")
+    sub.add_parser("status", help="check settings, API key, database, watcher and optional parts")
     args = parser.parse_args(argv)
+    if args.command in ("init", "autostart", "status"):
+        return _setup_command(args)
     # Paths not given on the command line come from settings.local.toml, if present.
     try:
         from vaurien_atlas.settings import load_settings
@@ -492,6 +530,16 @@ def main(argv: list[str] | None = None) -> int:
                     watch(timed_update, [Path(read), Path(queued)], interval=args.interval, tick=prompter.tick)
                 except KeyboardInterrupt:
                     print("Stopped watching.")
+                return 0
+            if args.command == "link-citations":
+                from vaurien_atlas.citations import update_citations
+                from vaurien_atlas.paper_metadata import display_name, get_metadata
+                report = update_citations(connection)
+                name = lambda p: display_name(get_metadata(connection, p)) or p[:8]
+                for citing, cited in connection.execute("SELECT citing_paper_id, cited_paper_id FROM paper_citations"):
+                    print(f"  {name(citing)}  ->  {name(cited)}")
+                print(f"{report['citations']} citations between library papers "
+                      f"({report['fetched']} reference lists fetched, {report['failed']} failed).")
                 return 0
             if args.command == "link-openalex":
                 from vaurien_atlas.openalex import link_all
@@ -671,8 +719,8 @@ def main(argv: list[str] | None = None) -> int:
                 if args.max_cost is not None and (not args.agent or args.max_cost <= 0):
                     raise ValueError("--max-cost needs --agent and a positive amount")
                 if args.agent:
-                    if args.provider != "anthropic-api" or args.query:
-                        raise ValueError("--agent requires anthropic-api and searches topics itself (no --query)")
+                    if args.query:
+                        raise ValueError("the mapper agent searches topics itself (no --query)")
                     from vaurien_atlas.claude_provider import create_anthropic
                     from vaurien_atlas.mapper_agent import DEFAULT_MAX_COST_USD, run_mapper_agent
                     model = _resolve_model(args)
@@ -701,11 +749,11 @@ def main(argv: list[str] | None = None) -> int:
                 candidates = tuple(candidates.values())
                 model = _resolve_model(args)
                 try:
-                    client = _make_client(args.provider, model)
+                    client = _make_client(model)
                     proposals = propose_topics(client, model=model, analysis=analysis, pages=pages, candidates=candidates,
-                                               max_output_tokens=_max_output_tokens(args.provider, mapper=True))
+                                               max_output_tokens=_max_output_tokens(mapper=True))
                     stage_proposals(connection, paper_id=UUID(paper_id), proposals=proposals, analysis=analysis,
-                        pages=pages, candidates=candidates, provenance=f"{VERSION}; provider={args.provider}; model={model}; analysis={run_id}",
+                        pages=pages, candidates=candidates, provenance=f"{VERSION}; provider=anthropic-api; model={model}; analysis={run_id}",
                         analysis_run_id=run_id, extractor_version=args.extractor_version, allow_partial=args.allow_partial)
                 except Exception as exc:
                     print(f"Mapper failed ({_describe_failure(exc)}); no proposals were staged.", file=sys.stderr)
@@ -729,21 +777,19 @@ def main(argv: list[str] | None = None) -> int:
                 from vaurien_atlas.pipeline import extraction_limitations
                 limitations = extraction_limitations(extraction)
                 model = _resolve_model(args)
-                if args.agent and args.provider != "anthropic-api":
-                    raise ValueError("--agent requires the anthropic-api provider")
                 if args.max_cost is not None and (not args.agent or args.max_cost <= 0):
                     raise ValueError("--max-cost needs --agent and a positive amount")
                 if args.agent:
                     from vaurien_atlas.claude_provider import create_anthropic as factory
                 else:
-                    factory = lambda: _make_client(args.provider, model)
+                    factory = lambda: _make_client(model)
                 try:
                     # The client factory runs only on a cache miss, so a cache hit needs no credentials.
                     run_id, result, cached = run_analysis(connection, factory,
                         paper_id=UUID(row[1]), fingerprint=row[0], pages=extraction.pages,
                         extractor_version=extraction.extractor_version, model=model, scope="full_text",
-                        extraction_limitations=limitations, provider=args.provider, retry_partial=args.retry_partial,
-                        max_output_tokens=_max_output_tokens(args.provider, mapper=False),
+                        extraction_limitations=limitations, retry_partial=args.retry_partial,
+                        max_output_tokens=_max_output_tokens(mapper=False),
                         mode="agent" if args.agent else "single", max_cost_usd=args.max_cost, fresh=args.fresh)
                 except Exception as exc:
                     print(f"Analysis failed ({_describe_failure(exc)}); see analysis-stats for the run status.", file=sys.stderr)

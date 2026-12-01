@@ -23,7 +23,7 @@ class AnalysisWorkflowTests(unittest.TestCase):
         self.pages = ("Evidence on page one.",)
         with self.conn:
             self.conn.execute("INSERT INTO file_fingerprints VALUES (?, ?)", (self.sha, str(self.paper.id)))
-            self.conn.execute("INSERT INTO extractions VALUES (?, ?, ?)", (self.sha, "reader-v1", json.dumps(self.pages)))
+            self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, ?, ?)", (self.sha, "reader-v1", json.dumps(self.pages)))
         self.kwargs = dict(paper_id=self.paper.id, fingerprint=self.sha, pages=self.pages,
                            extractor_version="reader-v1", model="test-model", scope="full_text",
                            extraction_limitations=["figures missing"])
@@ -55,12 +55,12 @@ class AnalysisWorkflowTests(unittest.TestCase):
     def test_claude_settings_are_part_of_the_cache_key(self):
         from unittest.mock import patch
         from vaurien_atlas import claude_provider
-        run_analysis(self.conn, self.factory, **self.kwargs, provider="anthropic-api")
-        _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs, provider="anthropic-api")
+        run_analysis(self.conn, self.factory, **self.kwargs)
+        _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs)
         self.assertTrue(cached)
         # A different effort level can change the answer, so it must not reuse the cache.
         with patch.dict(claude_provider.SETTINGS, {"effort": "low"}):
-            _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs, provider="anthropic-api")
+            _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs)
         self.assertFalse(cached)
         self.assertEqual(self.calls, 2)
 
@@ -74,15 +74,6 @@ class AnalysisWorkflowTests(unittest.TestCase):
         self.assertEqual(row, ("failed", "RuntimeError", None))
         _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs)
         self.assertFalse(cached)
-
-    def test_cache_is_separate_for_each_provider(self):
-        # The same model name must not merge plan and API provenance.
-        _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs)
-        self.assertFalse(cached)
-        _, result, cached = run_analysis(self.conn, self.factory, **self.kwargs, provider="chatgpt-plan")
-        self.assertFalse(cached)
-        self.assertEqual(result["provider"], "chatgpt-plan")
-        self.assertEqual(self.calls, 2)
 
     def test_rejects_mismatched_extracted_pages(self):
         with self.assertRaises(ValueError):

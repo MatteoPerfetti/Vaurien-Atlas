@@ -19,15 +19,15 @@ def open_database(path: str | Path) -> sqlite3.Connection:
 
 
 def initialize_database(connection: sqlite3.Connection) -> None:
-    """Create schema version 12 or upgrade an earlier supported database.
+    """Create schema version 13 or upgrade an earlier supported database.
 
     This commits schema initialization or migration.
     """
     # Refuse unknown schemas rather than guessing how to migrate their data.
     version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version == 12:
+    if version == 13:
         return
-    if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+    if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
         raise ValueError(f"unsupported database schema version: {version}")
     if version == 0 and connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
         raise ValueError("cannot initialize a nonempty unversioned database")
@@ -100,9 +100,11 @@ def _migrate(connection: sqlite3.Connection, version: int) -> None:
             _create_prompt_schema(connection)
         if version < 12:
             _create_evaluation_schema(connection)
+        if version < 13:
+            _create_citation_schema(connection)
         if connection.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("migration would leave broken references")
-        connection.execute("PRAGMA user_version = 12")
+        connection.execute("PRAGMA user_version = 13")
 
 
 _AGENT_RUNS_COLUMNS = """(
@@ -114,6 +116,35 @@ _AGENT_RUNS_COLUMNS = """(
     cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
     cost_usd REAL, error TEXT
 )"""
+
+
+def _create_citation_schema(connection: sqlite3.Connection) -> None:
+    """Citations between library papers, and extraction warnings per page (schema version 13).
+
+    - `external_works.references_json`: the OpenAlex IDs of the works a paper
+      cites, fetched once (a published reference list does not change) and
+      reused by the reading scout instead of asking OpenAlex every refresh.
+    - `paper_citations`: "paper A cites paper B", both in the library, derived
+      deterministically from those lists. Rebuilt whenever papers are added.
+    - `extractions.warnings_json`: reader warnings by page (e.g. pypdf skipping
+      content on one figure-heavy page). Such an extraction is now kept, and
+      the warning is passed to the analyst as a stated limitation, instead of
+      rejecting the whole paper.
+    """
+    _add_column(connection, "external_works", "references_json TEXT")
+    connection.execute("""CREATE TABLE IF NOT EXISTS paper_citations (
+        citing_paper_id TEXT NOT NULL REFERENCES papers(id), cited_paper_id TEXT NOT NULL REFERENCES papers(id),
+        source TEXT NOT NULL CHECK (source IN ('openalex')),
+        PRIMARY KEY (citing_paper_id, cited_paper_id)
+    )""")
+    _add_column(connection, "extractions", "warnings_json TEXT")
+
+
+def _add_column(connection: sqlite3.Connection, table: str, definition: str) -> None:
+    """Add a column unless the table already has it (or does not exist in a partial test database)."""
+    existing = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+    if existing and definition.split()[0] not in existing:
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
 
 
 def _create_evaluation_schema(connection: sqlite3.Connection) -> None:

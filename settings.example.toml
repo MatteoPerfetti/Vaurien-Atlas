@@ -1,20 +1,24 @@
-# Copy to settings.local.toml (ignored by git) and replace the placeholders with
-# paths on your computer. Relative paths are resolved against this repository.
-# Command-line options always override these values.
+# Example settings. `python -m vaurien_atlas.cli init` writes settings.local.toml for you;
+# or copy this file to settings.local.toml (ignored by git) and replace the placeholders.
+# Relative paths are resolved against this repository. Command-line options override these values.
+
 [paths]
-# SQLite database used when --db is not given.
+# SQLite database: the source of truth for papers, analyses, topics and suggestions.
 database = "data/atlas.sqlite3"
-# Obsidian vault used by export-obsidian when --vault is not given.
+# Obsidian vault; notes are written only into its "Vaurien Atlas" subfolder.
 export_vault = "path/to/vault"
-# sync-library: papers in read_papers are marked read, those in queued_papers to read.
+# Papers in read_papers are marked read; those in queued_papers are to read.
 read_papers = "path/to/read-papers"
 queued_papers = "path/to/queued-papers"
 
-# Optional: the reading scout uses a profile built from your CV and your goals.
+# Optional: what the reading scout knows about you.
 [profile]
-# Read on this computer; name, contacts and addresses are removed before the one model call.
+# Your CV, read on this computer; contacts, addresses and the words in redact_names are removed
+# before the single model call that builds your profile (check with `profile-build --dry-run`).
 cv = "path/to/cv.pdf"
 # Words removed from the CV text before it is sent (your first and last name).
 redact_names = []
-# Two or three lines on where you want to go; given to the scout exactly as written.
+# Your goal, used until you save one in the prompts window (which keeps every version).
 goals = ""
+# Claude Code executable for Undermind searches, if it is not found automatically.
+# claude_cli = "C:/path/to/claude.exe"

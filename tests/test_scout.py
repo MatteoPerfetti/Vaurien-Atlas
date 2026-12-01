@@ -81,7 +81,7 @@ class ScoutLibrary(unittest.TestCase):
             self.ids[work_id] = pid
             with self.conn:
                 self.conn.execute("INSERT INTO paper_sources VALUES (?, 0, ?)", (pid, f"{work_id}.pdf"))
-                self.conn.execute("""INSERT INTO external_works VALUES (?, 'openalex', ?, NULL, 2025, ?, 'title',
+                self.conn.execute("""INSERT INTO external_works (paper_id, source, external_id, doi, publication_year, title, matched_by, keywords_json, fetched_at) VALUES (?, 'openalex', ?, NULL, 2025, ?, 'title',
                     '[]', 'now')""", (pid, work_id, f"Paper {work_id}"))
             save_metadata(self.conn, pid, title=f"Paper {work_id}", first_author=author, year=2025, source="manual")
             with self.conn:

@@ -55,7 +55,7 @@ Done when every readable paper has a title, an analysis and proposed topics.
 
 ## Step 2b. Fill the gaps in OpenAlex topics (after step 2; about $0.10)
 
-Topics now come from OpenAlex (see CHECKLIST). Once the whole library is
+Topics now come from OpenAlex (see the development log). Once the whole library is
 linked, list the papers whose only topic is broad (for example "Marine animal
 studies overview") and the OpenAlex keywords shared by several papers. Then let
 the mapper agent propose extra topics only there, anchored on keywords and

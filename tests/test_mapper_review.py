@@ -35,7 +35,7 @@ class MapperReviewTests(unittest.TestCase):
         self.sha = "a" * 64
         with self.conn:
             self.conn.execute("INSERT INTO file_fingerprints VALUES (?, ?)", (self.sha, str(self.paper.id)))
-            self.conn.execute("INSERT INTO extractions VALUES (?, ?, ?)", (self.sha, "test", json.dumps(self.pages)))
+            self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, ?, ?)", (self.sha, "test", json.dumps(self.pages)))
             self.conn.execute("""INSERT INTO analysis_runs
                 (id,paper_id,fingerprint,cache_key,model,instruction_version,status,started_at,result_json)
                 VALUES (?, ?, ?, 'key', 'test', 'v1', 'completed', 'now', ?)""",
@@ -106,22 +106,6 @@ class MapperReviewTests(unittest.TestCase):
         stage_proposals(self.conn, **kwargs, allow_partial=True)
         self.assertEqual(len(list_proposals(self.conn)["topics"]), 1)
 
-    def test_mapper_cli_plan_route_defaults_to_luna(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "test.sqlite3"
-            target = open_database(path)
-            try:
-                self.conn.backup(target)
-            finally:
-                target.close()
-            fake = self.fake_client(self.proposals)
-            with patch("vaurien_atlas.chatgpt_plan.sign_in", return_value=fake) as login, \
-                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                code = main(["map-topics", "--db", str(path), "--run", str(self.run_id),
-                             "--extractor-version", "test", "--provider", "chatgpt-plan"])
-            self.assertEqual(code, 0)
-            login.assert_called_once_with("gpt-6-luna")
-
     def test_mapper_cli_defaults_to_claude_with_thinking_budget(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "test.sqlite3"
@@ -136,11 +120,9 @@ class MapperReviewTests(unittest.TestCase):
                 return SimpleNamespace(status="completed", output_text=json.dumps(self.proposals), usage=None)
             fake = SimpleNamespace(responses=SimpleNamespace(create=create))
             with patch("vaurien_atlas.claude_provider.create_client", return_value=fake), \
-                 patch("vaurien_atlas.chatgpt_plan.sign_in") as login, \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 code = main(["map-topics", "--db", str(path), "--run", str(self.run_id), "--extractor-version", "test"])
             self.assertEqual(code, 0)
-            login.assert_not_called()
             self.assertEqual(requests[0]["model"], "claude-haiku-5-5")
             self.assertEqual(requests[0]["max_output_tokens"], 16_000)
 
@@ -161,10 +143,10 @@ class MapperReviewTests(unittest.TestCase):
                 self.conn.backup(target)
             finally:
                 target.close()
-            with patch("vaurien_atlas.chatgpt_plan.sign_in", return_value=self.fake_client(self.proposals)), \
+            with patch("vaurien_atlas.claude_provider.create_client", return_value=self.fake_client(self.proposals)), \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 code = main(["map-topics", "--db", str(path), "--run", str(self.run_id),
-                             "--extractor-version", "test", "--allow-partial", "--provider", "chatgpt-plan"])
+                             "--extractor-version", "test", "--allow-partial"])
             self.assertEqual(code, 0)
             check = open_database(path)
             try:

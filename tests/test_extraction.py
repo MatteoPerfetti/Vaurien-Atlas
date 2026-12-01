@@ -69,15 +69,21 @@ class ExtractionTests(unittest.TestCase):
                 extract_pdf(self.conn, self.path, self.registration.sha256)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM extractions").fetchone()[0], 0)
 
-    def test_reader_warning_is_not_cached(self):
+    def test_page_warning_is_kept_with_the_text_and_reported(self):
+        # Seen live on the SWAG paper: one figure-heavy page made pypdf skip some content.
+        from vaurien_atlas.pipeline import extraction_limitations
+
         class WarningPage:
             def extract_text(self):
                 logging.getLogger("pypdf").warning("content skipped")
                 return "partial text"
-        with self.fake([WarningPage()]):
-            with self.assertRaisesRegex(ExtractionError, "content skipped"):
-                extract_pdf(self.conn, self.path, self.registration.sha256)
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM extractions").fetchone()[0], 0)
+        with self.fake([Page("good page"), WarningPage()]):
+            result = extract_pdf(self.conn, self.path, self.registration.sha256)
+        self.assertEqual((result.pages, result.warnings), (("good page", "partial text"), {2: ["content skipped"]}))
+        with self.fake([Page(RuntimeError("should not run"))]):
+            cached = extract_pdf(self.conn, self.path, self.registration.sha256)
+        self.assertEqual((cached.cached, cached.warnings), (True, {2: ["content skipped"]}))
+        self.assertIn("skipped some content on pages: 2", extraction_limitations(cached)[-1])
 
     def test_cli_reports_new_and_cached(self):
         db = str(Path(self.directory.name) / "cli.sqlite3")
@@ -100,27 +106,6 @@ class ExtractionTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM extractions").fetchone()[0], 0)
         finally:
             conn.close()
-
-    def test_cli_analyze_imported_pdf_and_reuse(self):
-        # Exercise both CLI commands while keeping PDF parsing and API calls fake.
-        import json
-        from vaurien_atlas.analyst import SECTIONS
-        db = str(Path(self.directory.name) / "analysis.sqlite3")
-        data = {name: [] for name in SECTIONS}
-        data.update(unknowns=["Unknown"], extraction_limitations=["Figures absent"])
-        calls = []
-        def create(**kwargs):
-            calls.append(kwargs)
-            return types.SimpleNamespace(status="completed", output_text=json.dumps(data), usage=None)
-        sdk = types.SimpleNamespace(OpenAI=lambda **kwargs: types.SimpleNamespace(responses=types.SimpleNamespace(create=create)))
-        out = io.StringIO()
-        with self.fake([Page("Some extracted text")]), patch.dict("sys.modules", {"openai": sdk}), contextlib.redirect_stdout(out):
-            self.assertEqual(main(["import-pdf", str(self.path), "--db", db, "--status", "queued"]), 0)
-            args = ["analyze-pdf", str(self.path), "--db", db, "--model", "test", "--provider", "openai-api"]
-            self.assertEqual(main(args), 0)
-            self.assertEqual(main(args), 0)
-        self.assertEqual(len(calls), 1)
-        self.assertIn("cached", out.getvalue())
 
     def test_cli_defaults_to_claude_haiku_and_reports_tokens(self):
         import json
@@ -149,26 +134,6 @@ class ExtractionTests(unittest.TestCase):
         # 1000 input x $0.10/M + 500 output x $0.50/M
         self.assertIn("estimated cost: $0.000350", out.getvalue())
 
-    def test_cli_plan_path_uses_plan_login_and_cache(self):
-        import json
-        from vaurien_atlas.analyst import SECTIONS
-        db = str(Path(self.directory.name) / "plan.sqlite3")
-        data = {name: [] for name in SECTIONS}
-        data.update(unknowns=["Unknown"], extraction_limitations=["Figures absent"])
-        response = types.SimpleNamespace(status="completed", output_text=json.dumps(data), usage=None)
-        client = types.SimpleNamespace(responses=types.SimpleNamespace(create=lambda **kwargs: response))
-        out = io.StringIO()
-        with self.fake([Page("Some extracted text")]), \
-             patch("vaurien_atlas.chatgpt_plan.sign_in", return_value=client) as login, \
-             contextlib.redirect_stdout(out):
-            self.assertEqual(main(["import-pdf", str(self.path), "--db", db, "--status", "queued"]), 0)
-            args = ["analyze-pdf", str(self.path), "--db", db, "--model", "test", "--provider", "chatgpt-plan"]
-            self.assertEqual(main(args), 0)
-            self.assertEqual(main(args), 0)
-        login.assert_called_once_with("test")
-        self.assertIn('"provider": "chatgpt-plan"', out.getvalue())
-        self.assertIn("cached", out.getvalue())
-
     def test_cli_marks_unverified_quote_as_partial(self):
         import json
         from vaurien_atlas.analyst import SECTIONS
@@ -181,10 +146,9 @@ class ExtractionTests(unittest.TestCase):
         client = types.SimpleNamespace(responses=types.SimpleNamespace(create=lambda **kwargs: response))
         output = io.StringIO()
         with self.fake([Page("Private source text")]), \
-             patch("vaurien_atlas.chatgpt_plan.sign_in", return_value=client), \
+             patch("vaurien_atlas.claude_provider.create_client", return_value=client), \
              contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(main(["import-pdf", str(self.path), "--db", db, "--status", "queued"]), 0)
-            self.assertEqual(main(["analyze-pdf", str(self.path), "--db", db, "--model", "test",
-                                   "--provider", "chatgpt-plan"]), 0)
+            self.assertEqual(main(["analyze-pdf", str(self.path), "--db", db]), 0)
         self.assertIn("Partial analysis", output.getvalue())
         self.assertIn('"unverified_claims"', output.getvalue())

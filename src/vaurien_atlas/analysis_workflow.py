@@ -10,8 +10,9 @@ from uuid import UUID, uuid4
 from vaurien_atlas.analyst import ANALYSIS_POLICY_VERSION, ANALYSIS_SCHEMA, INSTRUCTION_VERSION, REPAIR_SCHEMA, REPAIR_VERSION, analyze_paper, validate_analysis
 from vaurien_atlas.storage import _require_foreign_keys
 
-# Authentication routes; the provider is part of the cache key and saved result.
-PROVIDERS = ("anthropic-api", "openai-api", "chatgpt-plan")
+# Claude through the Anthropic API is the only route. The provider name stays in the
+# cache key and the saved result, so analyses made earlier are still recognised.
+PROVIDER = "anthropic-api"
 
 
 MODES = ("single", "agent")
@@ -19,7 +20,7 @@ MODES = ("single", "agent")
 
 def run_analysis(connection, client_factory, *, paper_id: UUID, fingerprint: str, pages: tuple[str, ...],
                  extractor_version: str, model: str, scope: str, extraction_limitations: list[str],
-                 max_input_chars: int = 200_000, max_output_tokens: int = 4000, provider: str = "openai-api",
+                 max_input_chars: int = 200_000, max_output_tokens: int = 4000,
                  retry_partial: bool = False, mode: str = "single", max_turns: int | None = None,
                  max_cost_usd: float | None = None, fresh: bool = False):
     """Return (run_id, result, cached); client_factory is only called on cache miss.
@@ -32,8 +33,6 @@ def run_analysis(connection, client_factory, *, paper_id: UUID, fingerprint: str
     """
     if mode not in MODES:
         raise ValueError("unknown analysis mode")
-    if mode == "agent" and provider != "anthropic-api":
-        raise ValueError("the analyst agent requires the anthropic-api provider")
     _require_foreign_keys(connection)
     if connection.in_transaction:
         raise ValueError("analysis requires a connection without pending changes")
@@ -47,23 +46,25 @@ def run_analysis(connection, client_factory, *, paper_id: UUID, fingerprint: str
                                     (fingerprint, extractor_version)).fetchone()
     if not extraction or tuple(json.loads(extraction[0])) != pages:
         raise ValueError("pages do not match the stored extraction")
+    # A paper over the limit loses its final reference list (and says so); others are unchanged.
+    from vaurien_atlas.analyst import drop_reference_list
+    pages, omitted = drop_reference_list(pages, max_input_chars)
+    if omitted:
+        extraction_limitations = extraction_limitations + [
+            f"The reference list (pages {omitted[0]}-{omitted[1]}) was left out to fit the input limit."]
     # Hash every input that can affect the analysis to prevent stale cache hits.
     instructions = files("vaurien_atlas").joinpath(f"instructions/{INSTRUCTION_VERSION}.txt").read_text(encoding="utf-8")
     repair_instructions = files("vaurien_atlas").joinpath(f"instructions/{REPAIR_VERSION}.txt").read_text(encoding="utf-8")
-    if provider not in PROVIDERS:
-        raise ValueError("unknown analysis provider")
-    inputs = {"provider": provider, "paper_id": str(paper_id), "fingerprint": fingerprint, "pages": pages,
+    inputs = {"provider": PROVIDER, "paper_id": str(paper_id), "fingerprint": fingerprint, "pages": pages,
               "extractor_version": extractor_version, "model": model, "scope": scope,
               "limitations": extraction_limitations, "instruction_version": INSTRUCTION_VERSION,
               "instructions": instructions, "schema": ANALYSIS_SCHEMA,
               "repair_version": REPAIR_VERSION, "repair_instructions": repair_instructions, "repair_schema": REPAIR_SCHEMA,
               "analysis_policy_version": ANALYSIS_POLICY_VERSION,
               "max_input_chars": max_input_chars, "max_output_tokens": max_output_tokens}
-    if provider == "anthropic-api":
-        # Effort, thinking and fallback settings change the answer, so they belong in the key.
-        # Added only for this provider so existing OpenAI cache keys stay unchanged.
-        from vaurien_atlas.claude_provider import request_settings
-        inputs["provider_settings"] = request_settings(model)
+    # Effort, thinking and fallback settings change the answer, so they belong in the key.
+    from vaurien_atlas.claude_provider import request_settings
+    inputs["provider_settings"] = request_settings(model)
     if mode == "agent":
         # Added only for agent runs so existing single-call cache keys stay valid.
         from vaurien_atlas import analyst_agent
@@ -105,7 +106,7 @@ def run_analysis(connection, client_factory, *, paper_id: UUID, fingerprint: str
             result = analyze_paper(client_factory(), model=model, pages=pages, scope=scope,
                                    extraction_limitations=extraction_limitations, max_input_chars=max_input_chars,
                                    max_output_tokens=max_output_tokens)
-        result["provider"] = provider
+        result["provider"] = PROVIDER
         result["extractor_version"] = extractor_version
         encoded = json.dumps(result, ensure_ascii=False)
     except Exception as exc:

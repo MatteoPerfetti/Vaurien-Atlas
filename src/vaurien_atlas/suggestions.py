@@ -38,6 +38,7 @@ Privacy: requests carry only OpenAlex IDs of the user's papers.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -121,10 +122,17 @@ def gather(connection: sqlite3.Connection, get: Getter = http_get,
     def candidate(work_id: str) -> Candidate:
         return candidates.setdefault(work_id, Candidate(work_id))
 
+    stored = {work: refs for work, refs in connection.execute(
+        "SELECT external_id, references_json FROM external_works WHERE references_json IS NOT NULL")}
     for work_id, paper_id in sorted(mine.items()):
-        record = get(f"{BASE}/works/{work_id}?select=referenced_works") or {}
-        for ref in record.get("referenced_works") or []:
-            candidate(_short(ref)).cited_by.add(paper_id)
+        # Reference lists saved by citations.fetch_references are reused; only missing ones are asked for.
+        if work_id in stored:
+            references = json.loads(stored[work_id])
+        else:
+            record = get(f"{BASE}/works/{work_id}?select=referenced_works") or {}
+            references = [_short(ref) for ref in record.get("referenced_works") or []]
+        for ref in references:
+            candidate(ref).cited_by.add(paper_id)
         for extra, size in (("", FORWARD_PER_PAPER),
                             (f",from_publication_date:{year - RECENT_YEARS}-01-01", RECENT_PER_PAPER)):
             url = (f"{BASE}/works?filter=cites:{work_id}{extra}&sort=cited_by_count:desc"

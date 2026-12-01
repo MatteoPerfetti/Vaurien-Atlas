@@ -170,7 +170,8 @@ def link_paper(connection: sqlite3.Connection, paper_id: str, get: Getter = http
     work_id = _short(work["id"])
     keywords = [{"name": k["display_name"], "score": round(k.get("score") or 0, 3)} for k in work.get("keywords") or []]
     with connection:
-        connection.execute("""INSERT INTO external_works VALUES (?, 'openalex', ?, ?, ?, ?, ?, ?, ?)
+        connection.execute("""INSERT INTO external_works (paper_id, source, external_id, doi, publication_year,
+            title, matched_by, keywords_json, fetched_at) VALUES (?, 'openalex', ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(paper_id) DO UPDATE SET external_id=excluded.external_id, doi=excluded.doi,
             publication_year=excluded.publication_year, title=excluded.title, matched_by=excluded.matched_by,
             keywords_json=excluded.keywords_json, fetched_at=excluded.fetched_at""",

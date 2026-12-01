@@ -72,7 +72,7 @@ class MetadataStorageTests(unittest.TestCase):
         save_paper(self.conn, self.paper)
         with self.conn:
             self.conn.execute("INSERT INTO file_fingerprints VALUES (?, ?)", ("e" * 64, str(self.paper.id)))
-            self.conn.execute("INSERT INTO extractions VALUES (?, 'test', ?)", ("e" * 64, json.dumps(PAGES)))
+            self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, 'test', ?)", ("e" * 64, json.dumps(PAGES)))
         self.id = str(self.paper.id)
 
     def test_extract_missing_skips_known_and_never_overrides_manual(self):

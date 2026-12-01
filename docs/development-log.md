@@ -1,4 +1,6 @@
-# Project checklist
+# Development log
+
+The project diary: what was built, decisions, live measurements and known issues, newest entries at the end of "Completed". For using the application, see the [README](../README.md).
 
 ## Completed
 
@@ -130,10 +132,26 @@
     - 7 suggestions were made from all three sources, for $0.0147.
     - Several were at the AI-for-science and cleantech intersection, for example Bayesian optimisation for self-driving materials labs and for polymer electrolytes.
 
-- Evaluations E1 and E2 (2026-12-01, see [docs/evaluation-plan.md](docs/evaluation-plan.md)):
+- Evaluations E1 and E2 (2026-12-01, see [evaluation-plan.md](evaluation-plan.md)):
   - Schema version 12 adds `suggestion_feedback` (ratings) and `suggestion_runs.input_json` (each refresh frozen: candidates with abstracts, reader lines, library, earlier suggestions and the scout's search results).
   - The prompts window has a "Rate suggestions" tab. Works rated not for me or already known are never offered again, and scout instructions v3 show every rating to the scout.
   - The analyst evaluation is postponed by decision: recommending well is the system's purpose, and the analyst's citations are already verified.
+
+- Repository cleanup for people who clone it (2026-12-01):
+  - Removed the OpenAI and ChatGPT-plan routes (code, tests and sign-in script); Claude through the Anthropic API is the only route. The provider name stays in the analysis cache key, so no analysis is redone.
+  - Removed old scout instructions v1 and v2.
+  - Added the MIT licence. `pyproject` now requires Python 3.11+ (needed by `tomllib`) and installs `anthropic`.
+  - New `init` (settings file, folders, database, first goal), `autostart --install/--remove` (Windows task and prompts shortcut) and `status` (health check). The help text groups commands by purpose.
+  - The README is now a short user guide. Details moved to `docs/commands.md`, and this diary to `docs/development-log.md`.
+- Citations between library papers (roadmap step 3.1, 2026-12-01):
+  - Schema version 13 adds `external_works.references_json`, `paper_citations` and `extractions.warnings_json`.
+  - `link-citations` and every `update` fetch each paper's OpenAlex reference list once and rebuild the citations. The scout reuses the stored lists, which saves 25 requests per refresh.
+  - In the vault, paper notes gain "Citations in your library" and the paper map shows cyan arrows.
+  - First real run: 15 citations, for example Turchetta 2019 cites Sui 2015 and Gelbart 2014, Maddox 2019 cites Izmailov 2018 and Guo 2017, Marxer 2017 cites Scheffe 2012, and five papers cite LoRA.
+- Known issues fixed (2026-12-01):
+  - **SWAG:** pypdf warned on one figure-heavy page (page 14), and the whole paper used to be rejected. Warnings are now kept per page and passed to the analyst as a limitation. SWAG was analysed (complete, $0.019).
+  - **WIREs review (250,000 characters):** a paper over the input limit now has its final reference list left out (pages 40–51 here), stated as a limitation; other papers are unchanged. It was analysed (complete, $0.029).
+  - **Duplicate Pitman record:** deleted. It had no file, analysis or links left.
 
 ## Decisions
 
@@ -160,24 +178,25 @@
 4. Evaluations: scout first (E1 ratings and E2 frozen refreshes done; E3 metrics and LLM judge, then E4 replays, once 20–30 ratings exist); analyst evaluation postponed. See docs/evaluation-plan.md.
 5. Orchestration: deterministic `process-pdf` pipeline (done). Still to do: a literature scout using server-side web search, an orchestrating research-assistant agent that uses the two agents as tools, and an on-demand learning planner.
 
-See [docs/agent-architecture.md](docs/agent-architecture.md) for the design and the reasons behind it.
+See [agent-architecture.md](agent-architecture.md) for the design and the reasons behind it.
 
 ## Next proposed task
 
-- User: review the 17 proposed topics and 22 links (`review-list`, `review-decide`), then rerun `export-obsidian` to see accepted knowledge in the vault. This is also the first real test of topic quality. Optionally apply `rename-pdfs --apply`.
-- Then follow [docs/roadmap.md](docs/roadmap.md):
-  1. review and small fixes (code done; the user's review remains);
-  2. process the whole library;
-  3. citation links and topic relations;
-  4. evaluation;
-  5. framework comparison;
-  6. new agents.
+State on 2026-12-01, by roadmap step ([roadmap.md](roadmap.md)):
+1. Review and small fixes: done. The 17 mapper proposals were archived when topics moved to OpenAlex.
+2. Whole library: done with `update` and the watcher. All 27 papers are analysed, including SWAG and the WIREs review.
+3. Better connections: citations between library papers are done (15 found). Topic-to-topic relations and duplicate detection matter less with OpenAlex topics.
+4. Evaluation: E1 and E2 done. E3 and E4 wait for 20–30 ratings. The analyst evaluation is postponed.
+5. Framework comparison (Tool Runner, Managed Agents): open.
+6. New agents:
+   - the reading scout is done;
+   - the research assistant (questions over the library) is open;
+   - the learning planner (reading order) is open.
+2b. OpenAlex gaps (own topics where OpenAlex is too broad): open. The user prefers automatic rather than manual steps.
 
 ## Known issues
 
-- Annotating a PDF (highlights, notes) changes its bytes, so the file no longer matches its registered fingerprint and the path cannot be re-registered. For the test, the annotated Pitman PDF was copied to the ignored `data/test-pdfs/` and imported as a new paper. A proper fix needs a decision on paper identity across annotated versions.
-- One PDF with skipped content is still uninvestigated. It is the SWAG paper (`1902.02476v2.pdf`): pypdf reports "Exceeded 5000 form XObject invocations".
-- The duplicate Pitman record (`76e20513`, the original import before annotation) has no file or analysis left; it is hidden from exports but still in the database.
+- Annotating a PDF changes its bytes. `sync-library` reattaches it automatically when an earlier copy matches; otherwise use `relink-pdf`. Paper identity across annotated versions is still based on file fingerprints.
 
 ## Reproduce the privacy check
 

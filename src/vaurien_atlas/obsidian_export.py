@@ -101,6 +101,7 @@ SUGGESTED_RGB = 0xE53935
 READ_COLOR, TO_READ_COLOR = f"#{READ_RGB:06X}", f"#{TO_READ_RGB:06X}"
 SUGGESTED_COLOR = f"#{SUGGESTED_RGB:06X}"
 ACCEPTED_COLOR, PROPOSED_COLOR = "4", "3"
+CITATION_COLOR = "5"
 # Obsidian graph colour groups managed by `apply_graph_colors` (RGB as integers).
 GRAPH_GROUPS = [("tag:#vaurien/read", READ_RGB), ("tag:#vaurien/to-read", TO_READ_RGB),
                 ("tag:#vaurien/topic", TOPIC_RGB), ("tag:#vaurien/suggested", SUGGESTED_RGB)]
@@ -263,6 +264,8 @@ class _Library:
     history: list[dict] = field(default_factory=list)              # every suggestion row, newest first
     prompts: list[tuple[str, str]] = field(default_factory=list)   # (date, answer) of refresh questions
     reader_prompts: list[dict] = field(default_factory=list)       # goals and notes, newest first
+    cites: dict[str, set[str]] = field(default_factory=dict)       # paper -> library papers it cites
+    cited_by: dict[str, set[str]] = field(default_factory=dict)    # paper -> library papers citing it
     profile: dict | None = None
     goals: str | None = None
 
@@ -389,6 +392,8 @@ def _collect_suggestions(connection: sqlite3.Connection, lib: _Library) -> None:
     lib.profile = latest_profile(connection)
     from .prompts import list_prompts
     lib.reader_prompts = list_prompts(connection)
+    from .citations import citation_map
+    lib.cites, lib.cited_by = citation_map(connection)
 
 
 def _assign_paths(items: list, folder: str) -> None:
@@ -477,6 +482,14 @@ def _paper_note(paper: _Paper, lib: _Library) -> tuple[dict, str]:
         names = ", ".join(_wikilink(lib.topics[t].path, lib.topics[t].name) for t in shared)
         lines.append(f"- {_wikilink(lib.papers[other].path, lib.papers[other].name)} — "
                      f"{_plural(len(shared), 'shared topic')}: {names}")
+    # Citations are facts recorded by the authors (via OpenAlex), so they get their own section.
+    cites = sorted((p for p in lib.cites.get(paper.id, ()) if p in lib.papers), key=lambda p: lib.papers[p].name.casefold())
+    cited_by = sorted((p for p in lib.cited_by.get(paper.id, ()) if p in lib.papers),
+                      key=lambda p: lib.papers[p].name.casefold())
+    if cites or cited_by:
+        lines += ["", "## Citations in your library"]
+        lines += [f"- Cites {_wikilink(lib.papers[p].path, lib.papers[p].name)}" for p in cites]
+        lines += [f"- Cited by {_wikilink(lib.papers[p].path, lib.papers[p].name)}" for p in cited_by]
 
     if analysis:
         content = analysis["analysis"]
@@ -820,8 +833,9 @@ def _canvas(groups: list[tuple[str, list[str]]], node_file, node_color, edges: l
             nodes.append(node)
         x += box_w + 120
         row_height = max(row_height, box_h)
-    canvas_edges = [{"id": f"edge-{i}", "fromNode": a, "toNode": b, **({"label": label} if label else {})}
-                    for i, (a, b, label) in enumerate(edges)]
+    canvas_edges = [{"id": f"edge-{i}", "fromNode": a, "toNode": b, **({"label": label} if label else {}),
+                     **({"color": rest[0]} if rest else {})}
+                    for i, (a, b, label, *rest) in enumerate(edges)]
     return json.dumps({"nodes": nodes, "edges": canvas_edges}, indent=1, ensure_ascii=False) + "\n"
 
 
@@ -840,6 +854,9 @@ def _paper_map(lib: _Library) -> str:
         groups.append(("Not linked to other papers yet", alone))
     edges = [(a, b, f"{_plural(len(shared), 'shared topic')}: " + ", ".join(lib.topics[t].name for t in shared[:3])
               + (" ..." if len(shared) > 3 else "")) for (a, b), shared in sorted(pairs.items())]
+    # Citations: an arrow from the citing paper to the cited one, in cyan (Canvas preset "5").
+    edges += [(a, b, "cites", CITATION_COLOR) for a in sorted(lib.cites) if a in lib.papers
+              for b in sorted(lib.cites[a]) if b in lib.papers]
     active = {s.id: s for s in lib.suggestions if s.active}
     if active:
         groups.append(("Suggested to read next", sorted(active, key=lambda w: active[w].name.casefold())))
@@ -855,7 +872,8 @@ def _paper_map(lib: _Library) -> str:
         return READ_COLOR if reading_group(lib.papers[node].reading_status) == "read" else TO_READ_COLOR
     return _canvas(groups, card, color, edges, 420, 300,
                    "**Paper map**\n- Purple card: read\n- Orange card: to read\n- Red card: suggested to read "
-                   "next\n- Line: the two papers share topics (listed on the line)")
+                   "next\n- Grey line: the two papers share topics (listed on the line)\n"
+                   "- Cyan arrow: one paper cites the other")
 
 
 def _topic_map(lib: _Library) -> str:

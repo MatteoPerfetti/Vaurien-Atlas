@@ -1,4 +1,13 @@
-"""Extract and cache PDF text by content fingerprint and extractor version."""
+"""Extract and cache PDF text by content fingerprint and extractor version.
+
+Reader warnings are recorded per page. Earlier versions rejected the whole
+paper when pypdf warned about anything; on the SWAG paper that meant losing
+25 good pages because one figure-heavy page hit pypdf's limit on embedded
+forms. Now the text is kept and the warning travels with it, so the analyst
+is told which pages may be incomplete (see pipeline.extraction_limitations).
+Failures that leave no usable text (encrypted file, no pages, unreadable
+file) are still errors, and nothing partial is cached for them.
+"""
 
 import hashlib
 import io
@@ -21,6 +30,7 @@ class ExtractionResult:
     pages: tuple[str, ...]
     extractor_version: str
     cached: bool
+    warnings: dict[int, list[str]] | None = None  # page number -> reader warnings on that page
 
     @property
     def empty_pages(self) -> tuple[int, ...]:
@@ -58,11 +68,13 @@ def extract_pdf(connection: sqlite3.Connection, path: str | Path, sha256: str) -
     if hashlib.sha256(content).hexdigest() != sha256:
         raise ExtractionError("file content changed since registration; import again")
     # Verify the bytes before using the cache, so a changed file is not mislabeled.
-    cached = connection.execute("SELECT pages_json FROM extractions WHERE sha256=? AND extractor_version=?",
-                                (sha256, version)).fetchone()
+    cached = connection.execute("""SELECT pages_json, warnings_json FROM extractions
+        WHERE sha256=? AND extractor_version=?""", (sha256, version)).fetchone()
     if cached:
-        return ExtractionResult(tuple(json.loads(cached[0])), version, True)
-    # Treat reader warnings as possible lost content instead of caching success.
+        stored = json.loads(cached[1]) if cached[1] else {}
+        return ExtractionResult(tuple(json.loads(cached[0])), version, True,
+                                {int(page): msgs for page, msgs in stored.items()} or None)
+    # Collect reader warnings, then attribute them to the page being read.
     warnings = []
     class CaptureWarnings(logging.Handler):
         def emit(self, record):
@@ -75,10 +87,17 @@ def extract_pdf(connection: sqlite3.Connection, path: str | Path, sha256: str) -
         reader = pypdf.PdfReader(io.BytesIO(content))
         if reader.is_encrypted:
             raise ExtractionError("encrypted PDF is not supported")
-        pages = tuple(_clean_text(page.extract_text() or "") for page in reader.pages)
+        texts, by_page = [], {}
+        for number, page in enumerate(reader.pages, 1):
+            before = len(warnings)
+            texts.append(_clean_text(page.extract_text() or ""))
+            if len(warnings) > before:
+                by_page[number] = list(dict.fromkeys(message[:200] for message in warnings[before:]))
+        pages = tuple(texts)
         if not pages:
             raise ExtractionError("PDF has no pages")
-        if warnings:
+        if warnings and not by_page:
+            # Warnings outside any page (e.g. a damaged document structure): content may be missing anywhere.
             raise ExtractionError("PDF reader reported limitations; result not cached: " + "; ".join(dict.fromkeys(warnings)))
     except ExtractionError:
         raise
@@ -86,8 +105,9 @@ def extract_pdf(connection: sqlite3.Connection, path: str | Path, sha256: str) -
         raise ExtractionError(f"PDF extraction failed: {exc}") from exc
     finally:
         logger.removeHandler(handler)
-    # Only complete, warning-free results are written to the database.
+    # Page-level warnings are stored with the text, so a cached result still reports them.
     with connection:
-        connection.execute("INSERT OR REPLACE INTO extractions VALUES (?, ?, ?)",
-                           (sha256, version, json.dumps(pages, ensure_ascii=False)))
-    return ExtractionResult(pages, version, False)
+        connection.execute("""INSERT OR REPLACE INTO extractions (sha256, extractor_version, pages_json, warnings_json)
+            VALUES (?, ?, ?, ?)""", (sha256, version, json.dumps(pages, ensure_ascii=False),
+                                     json.dumps(by_page) if by_page else None))
+    return ExtractionResult(pages, version, False, by_page or None)

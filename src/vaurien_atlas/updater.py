@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from .analyst import drop_reference_list
 from .library import sync_library
 from .paper import ReadingStatus
 
@@ -90,8 +91,9 @@ def plan_update(connection: sqlite3.Connection, folders: dict[str, Path]) -> lis
                     # Text extraction failed before and OpenAlex already supplied what it could:
                     # retrying on every update would only repeat the same failure.
                     state = "unreadable"
-                elif extracted and sum(map(len, json.loads(extracted[0]))) > MAX_INPUT_CHARS:
-                    # The analyst refuses inputs above its limit rather than truncating them.
+                elif extracted and sum(map(len, drop_reference_list(tuple(json.loads(extracted[0])),
+                                                                   MAX_INPUT_CHARS)[0])) > MAX_INPUT_CHARS:
+                    # Too long even without its reference list: the analyst refuses rather than truncating.
                     state = "too_long"
                 elif connection.execute("""SELECT COUNT(*) FROM agent_runs WHERE paper_id=? AND kind='analyst'
                         AND status<>'finished'""", (owner[0],)).fetchone()[0] >= MAX_FAILED_ATTEMPTS:
@@ -161,6 +163,9 @@ def run_update(connection: sqlite3.Connection, *, read_folder: str, queued_folde
             log(report["stopped"])
     try:
         link_all(connection, openalex_get or http_get)
+        # Reference lists are fetched once per new paper; citations between papers are rebuilt.
+        from .citations import update_citations
+        report["citations"] = update_citations(connection, openalex_get or http_get)["citations"]
     except OpenAlexError as exc:
         log(f"OpenAlex unavailable: {exc}")
     sync_library(connection, read_folder=read_folder, queued_folder=queued_folder)

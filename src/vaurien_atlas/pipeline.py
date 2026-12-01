@@ -41,6 +41,9 @@ def extraction_limitations(extraction: ExtractionResult) -> list[str]:
     limitations = ["Text-only extraction: formulas, figures and layout may be missing or inaccurate."]
     if extraction.empty_pages:
         limitations.append("No extracted text on pages: " + ", ".join(map(str, extraction.empty_pages)))
+    if extraction.warnings:
+        limitations.append("The PDF reader skipped some content on pages: "
+                           + ", ".join(map(str, sorted(extraction.warnings))) + "; text there may be incomplete.")
     return limitations
 
 
@@ -145,7 +148,7 @@ def process_pdf(connection: sqlite3.Connection, pdf: str, *, status: ReadingStat
             connection, get_client, paper_id=registration.paper_id, fingerprint=registration.sha256,
             pages=extraction.pages, extractor_version=extraction.extractor_version, model=model,
             scope="full_text", extraction_limitations=extraction_limitations(extraction),
-            provider="anthropic-api", max_output_tokens=32_000, mode="agent",
+            max_output_tokens=32_000, mode="agent",
             max_cost_usd=min(ANALYST_MAX_COST, max_cost_usd))
     except Exception as exc:
         from .claude_provider import ClaudeResponseError
