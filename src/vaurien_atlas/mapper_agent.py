@@ -1,9 +1,9 @@
 """The topic mapper agent: links one analysed paper to specific topics.
 
-The single-call mapper (topic_mapper.propose_topics) only sees topics the user
-pre-selected with --query, and only accepted ones. So it cannot notice that the
-previous paper already proposed "Stochastic Weight Averaging", and creates
-duplicates or name collisions that fail at staging time.
+It replaced a single-call mapper that only saw topics pre-selected with
+--query, and only accepted ones: that mapper could not notice that the previous
+paper had already proposed "Stochastic Weight Averaging", and created
+duplicates or name collisions that failed at staging time.
 
 This agent searches the catalogue itself, across accepted, proposed and
 rejected topics, reads candidates before reusing them, and gets precise,

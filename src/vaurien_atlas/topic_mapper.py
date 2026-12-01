@@ -1,50 +1,25 @@
-"""Propose and stage evidence-backed paper-topic links for human review."""
+"""Check and stage evidence-backed paper-topic proposals for human review.
+
+The proposals come from the mapper agent (`mapper_agent.py`); this module
+holds what does not need a model: the proposal schema, the checks that every
+link quotes the analysis and the page, and staging in SQLite as proposed
+topics and links. (A single-call mapper lived here until 2026-12.) Topics now
+come mainly from OpenAlex; the mapper is kept for adding own topics where
+OpenAlex is too broad (roadmap step 2b).
+"""
 
 import json
 import sqlite3
-from importlib.resources import files
 from uuid import UUID, uuid4
 
 from vaurien_atlas.analyst import SECTIONS, _object, prepare_evidence_review, validate_analysis
 from vaurien_atlas.knowledge import ReviewStatus, Topic
 from vaurien_atlas.storage import _require_foreign_keys
 
-VERSION = "topic_mapper_v1"
 _str = {"type": "string"}
 SCHEMA = _object({"new_topics": {"type": "array", "items": _object({"name": _str, "definition": _str})},
                   "links": {"type": "array", "items": _object({"existing_id": _str, "new_name": _str,
                       "page": {"type": "integer"}, "quote": _str})}})
-
-
-def propose_topics(client, *, model: str, analysis: dict, pages: tuple[str, ...], candidates: tuple[Topic, ...],
-                   max_input_chars: int = 100_000, max_output_tokens: int = 3000) -> dict:
-    """Make one bounded model call and validate all links against analyst quotes.
-
-    This function does not save or approve anything. It does not verify semantic
-    support; the caller must review each proposal before acceptance.
-    """
-    validate_analysis(analysis, pages)
-    if not isinstance(model, str) or not model.strip() or len(candidates) > 50:
-        raise ValueError("a model and at most 50 candidates are required")
-    _check_candidates(candidates, allow_proposed=False)
-    candidate_ids = {str(t.id) for t in candidates}
-    if len(candidate_ids) != len(candidates):
-        raise ValueError("candidate IDs must be unique")
-    payload = json.dumps({"analysis": analysis, "candidates": [{"id": str(t.id), "name": t.name,
-        "definition": t.definition, "aliases": t.aliases} for t in candidates]}, ensure_ascii=False)
-    if max_input_chars <= 0 or max_output_tokens <= 0 or len(payload) > max_input_chars:
-        raise ValueError("mapper input exceeds bounds; no text was truncated")
-    instructions = files("vaurien_atlas").joinpath("instructions/topic_mapper_v1.txt").read_text(encoding="utf-8")
-    response = client.responses.create(model=model, instructions=instructions, input=payload, store=False,
-        max_output_tokens=max_output_tokens, text={"format": {"type": "json_schema", "name": "topic_proposals",
-        "strict": True, "schema": SCHEMA}})
-    if getattr(response, "status", None) != "completed" or not response.output_text:
-        raise ValueError("mapper response incomplete or refused")
-    try:
-        result = json.loads(response.output_text)
-    except (TypeError, json.JSONDecodeError) as exc:
-        raise ValueError("invalid mapper JSON") from exc
-    return validate_topic_proposals(result, analysis=analysis, pages=pages, candidates=candidates)
 
 
 def _check_candidates(candidates: tuple[Topic, ...], allow_proposed: bool) -> None:

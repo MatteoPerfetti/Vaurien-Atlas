@@ -35,7 +35,7 @@ CACHE_WRITE_MULTIPLIER = 1.25
 def estimate_cost(model: str | None, usage: dict | None) -> float | None:
     """Estimate one run's cost; unknown prices or token counts stay None.
 
-    Cache fields are optional because single-call runs never use the cache.
+    Cache fields are optional because older single-call runs (phase 0) did not use the cache.
     """
     price = PRICES_USD_PER_MTOK.get(model or "")
     if not price or not usage or usage.get("input_tokens") is None or usage.get("output_tokens") is None:

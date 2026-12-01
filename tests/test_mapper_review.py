@@ -15,7 +15,7 @@ from vaurien_atlas.knowledge import ReviewStatus, Topic
 from vaurien_atlas.paper import Paper, ReadingStatus
 from vaurien_atlas.review import decide, list_proposals
 from vaurien_atlas.storage import initialize_database, open_database, save_paper, save_topic
-from vaurien_atlas.topic_mapper import propose_topics, stage_proposals
+from vaurien_atlas.topic_mapper import stage_proposals, validate_topic_proposals
 from vaurien_atlas.cli import main
 
 
@@ -44,14 +44,8 @@ class MapperReviewTests(unittest.TestCase):
                           "links": [{"existing_id": "", "new_name": "Feedback control", "page": 1,
                                      "quote": "Feedback stabilizes"}]}
 
-    def fake_client(self, data):
-        # Simulate a model response; this does not evaluate scientific accuracy.
-        return SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs:
-            SimpleNamespace(status="completed", output_text=json.dumps(data))))
-
     def test_empty_catalog_stages_and_requires_review(self):
-        data = propose_topics(self.fake_client(self.proposals), model="test", analysis=self.analysis,
-                              pages=self.pages, candidates=())
+        data = validate_topic_proposals(self.proposals, analysis=self.analysis, pages=self.pages, candidates=())
         stage_proposals(self.conn, paper_id=self.paper.id, proposals=data, analysis=self.analysis, pages=self.pages,
                         candidates=(), provenance="test", analysis_run_id=self.run_id, extractor_version="test")
         pending = list_proposals(self.conn)
@@ -67,8 +61,7 @@ class MapperReviewTests(unittest.TestCase):
     def test_invented_quote_rejected_before_staging(self):
         self.proposals["links"][0]["quote"] = "invented"
         with self.assertRaises(ValueError):
-            propose_topics(self.fake_client(self.proposals), model="test", analysis=self.analysis,
-                           pages=self.pages, candidates=())
+            validate_topic_proposals(self.proposals, analysis=self.analysis, pages=self.pages, candidates=())
         self.assertEqual(list_proposals(self.conn), {"topics": [], "relationships": []})
 
     def test_existing_topic_can_be_reused_and_link_rejected(self):
@@ -76,8 +69,7 @@ class MapperReviewTests(unittest.TestCase):
         save_topic(self.conn, topic)
         proposal = {"new_topics": [], "links": [{"existing_id": str(topic.id), "new_name": "",
                     "page": 1, "quote": "Feedback stabilizes"}]}
-        result = propose_topics(self.fake_client(proposal), model="test", analysis=self.analysis,
-                                pages=self.pages, candidates=(topic,))
+        result = validate_topic_proposals(proposal, analysis=self.analysis, pages=self.pages, candidates=(topic,))
         stage_proposals(self.conn, paper_id=self.paper.id, proposals=result, analysis=self.analysis,
                         pages=self.pages, candidates=(topic,), provenance="test", analysis_run_id=self.run_id,
                         extractor_version="test")
@@ -106,51 +98,6 @@ class MapperReviewTests(unittest.TestCase):
         stage_proposals(self.conn, **kwargs, allow_partial=True)
         self.assertEqual(len(list_proposals(self.conn)["topics"]), 1)
 
-    def test_mapper_cli_defaults_to_claude_with_thinking_budget(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "test.sqlite3"
-            target = open_database(path)
-            try:
-                self.conn.backup(target)
-            finally:
-                target.close()
-            requests = []
-            def create(**kwargs):
-                requests.append(kwargs)
-                return SimpleNamespace(status="completed", output_text=json.dumps(self.proposals), usage=None)
-            fake = SimpleNamespace(responses=SimpleNamespace(create=create))
-            with patch("vaurien_atlas.claude_provider.create_client", return_value=fake), \
-                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                code = main(["map-topics", "--db", str(path), "--run", str(self.run_id), "--extractor-version", "test"])
-            self.assertEqual(code, 0)
-            self.assertEqual(requests[0]["model"], "claude-haiku-5-5")
-            self.assertEqual(requests[0]["max_output_tokens"], 16_000)
 
-    def test_mapper_can_explicitly_use_matched_evidence_from_legacy_partial_run(self):
-        # An older draft hid an entire claim when one of its citations was invalid.
-        legacy_claim = {"text": "A claim", "origin": "paper_claim", "evidence": [
-            {"page": 1, "quote": "Feedback stabilizes"}, {"page": 1, "quote": "not present"}]}
-        empty = {name: [] for name in SECTIONS}
-        empty.update(unknowns=[], extraction_limitations=[])
-        result = {"analysis": empty, "analysis_status": "partial", "unverified_claims": [
-            {"section": "findings", "claim_index": 1, "claim": legacy_claim, "reason": "unverified"}]}
-        with self.conn:
-            self.conn.execute("UPDATE analysis_runs SET result_json=? WHERE id=?", (json.dumps(result), str(self.run_id)))
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "test.sqlite3"
-            target = open_database(path)
-            try:
-                self.conn.backup(target)
-            finally:
-                target.close()
-            with patch("vaurien_atlas.claude_provider.create_client", return_value=self.fake_client(self.proposals)), \
-                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                code = main(["map-topics", "--db", str(path), "--run", str(self.run_id),
-                             "--extractor-version", "test", "--allow-partial"])
-            self.assertEqual(code, 0)
-            check = open_database(path)
-            try:
-                self.assertEqual(len(list_proposals(check)["relationships"]), 1)
-                self.assertEqual(json.loads(check.execute("SELECT result_json FROM analysis_runs").fetchone()[0]), result)
-            finally:
-                check.close()
+if __name__ == "__main__":
+    unittest.main()

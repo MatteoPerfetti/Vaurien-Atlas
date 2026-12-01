@@ -89,11 +89,10 @@ class AgentWorkflowTests(unittest.TestCase):
             self.conn.execute("INSERT INTO file_fingerprints VALUES (?, ?)", (self.sha, str(self.paper.id)))
             self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, ?, ?)", (self.sha, "test", json.dumps(PAGES)))
 
-    def run_mode(self, factory, mode, **extra):
+    def run_mode(self, factory, **extra):
         return run_analysis(self.conn, factory, paper_id=self.paper.id, fingerprint=self.sha, pages=PAGES,
                             extractor_version="test", model="claude-haiku-5-5", scope="full_text",
-                            extraction_limitations=["Text only."],
-                            max_output_tokens=32_000, mode=mode, **extra)
+                            extraction_limitations=["Text only."], **extra)
 
     def test_agent_run_is_stored_traced_and_cached(self):
         calls = []
@@ -101,7 +100,7 @@ class AgentWorkflowTests(unittest.TestCase):
         def factory():
             calls.append(1)
             return ScriptedClient(corrected_run())
-        run_id, result, cached = self.run_mode(factory, "agent")
+        run_id, result, cached = self.run_mode(factory)
         self.assertFalse(cached)
         stored = self.conn.execute("SELECT instruction_version, status FROM analysis_runs WHERE id=?",
                                    (str(run_id),)).fetchone()
@@ -110,27 +109,19 @@ class AgentWorkflowTests(unittest.TestCase):
         self.assertEqual((trace["kind"], trace["status"], trace["turns"]), ("analyst", "finished", 2))
         self.assertEqual(trace["steps"][0]["tool_calls"][0]["status"], "rejected")
         # A second identical request is served from the cache without a model call.
-        again, _, cached = self.run_mode(factory, "agent")
+        again, _, cached = self.run_mode(factory)
         self.assertEqual((again, cached, len(calls)), (run_id, True, 1))
 
     def test_fresh_bypasses_the_cache(self):
-        first, _, _ = self.run_mode(lambda: ScriptedClient(corrected_run()), "agent")
-        second, _, cached = self.run_mode(lambda: ScriptedClient(corrected_run()), "agent", fresh=True)
+        first, _, _ = self.run_mode(lambda: ScriptedClient(corrected_run()))
+        second, _, cached = self.run_mode(lambda: ScriptedClient(corrected_run()), fresh=True)
         self.assertFalse(cached)
         self.assertNotEqual(first, second)
-
-    def test_modes_do_not_share_cache_entries(self):
-        self.run_mode(lambda: ScriptedClient(corrected_run()), "agent")
-        response = types.SimpleNamespace(status="completed", output_text=json.dumps(analysis(2)), usage=None)
-        single = types.SimpleNamespace(responses=types.SimpleNamespace(create=lambda **kwargs: response))
-        _, result, cached = self.run_mode(lambda: single, "single")
-        self.assertFalse(cached)
-        self.assertNotIn("agent", result)
 
     def test_agent_failure_marks_both_runs(self):
         text = types.SimpleNamespace(type="text", text="done")
         with self.assertRaises(AgentRunError):
-            self.run_mode(lambda: ScriptedClient([turn("end_turn", [text]), turn("end_turn", [text])]), "agent")
+            self.run_mode(lambda: ScriptedClient([turn("end_turn", [text]), turn("end_turn", [text])]))
         self.assertEqual(self.conn.execute("SELECT status FROM analysis_runs").fetchone()[0], "failed")
         # The trace keeps the agent's real outcome and usage, not just "error".
         self.assertEqual(self.conn.execute("SELECT status, turns, input_tokens FROM agent_runs").fetchone(),

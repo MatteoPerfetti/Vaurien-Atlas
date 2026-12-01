@@ -1,68 +1,64 @@
-"""Check persisted analysis runs, cache reuse and failed-call handling."""
+"""Persisted analysis runs: cache reuse, invalidation, failures and partial results (scripted agent, no network)."""
 
 import json
 import unittest
-from dataclasses import replace
-from types import SimpleNamespace
+from unittest.mock import patch
 
 from vaurien_atlas.analysis_workflow import run_analysis
-from vaurien_atlas.analyst import SECTIONS
 from vaurien_atlas.paper import Paper, ReadingStatus
 from vaurien_atlas.storage import initialize_database, open_database, save_paper
+
+try:
+    from scripted_model import ScriptedClient, tool_use, turn
+    from test_analyst_agent import PAGES, analysis, corrected_run
+except ImportError:  # when run as tests.test_analysis_workflow
+    from tests.scripted_model import ScriptedClient, tool_use, turn
+    from tests.test_analyst_agent import PAGES, analysis, corrected_run
 
 
 class AnalysisWorkflowTests(unittest.TestCase):
     def setUp(self):
-        # Use an isolated in-memory database and a synthetic source extraction.
         self.conn = open_database(":memory:")
         self.addCleanup(self.conn.close)
         initialize_database(self.conn)
         self.paper = Paper(reading_status=ReadingStatus.QUEUED)
         save_paper(self.conn, self.paper)
         self.sha = "a" * 64
-        self.pages = ("Evidence on page one.",)
         with self.conn:
             self.conn.execute("INSERT INTO file_fingerprints VALUES (?, ?)", (self.sha, str(self.paper.id)))
-            self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, ?, ?)", (self.sha, "reader-v1", json.dumps(self.pages)))
-        self.kwargs = dict(paper_id=self.paper.id, fingerprint=self.sha, pages=self.pages,
-                           extractor_version="reader-v1", model="test-model", scope="full_text",
-                           extraction_limitations=["figures missing"])
-        self.data = {s: [] for s in SECTIONS}
-        self.data.update(unknowns=[], extraction_limitations=[])
-        self.data["findings"] = [{"text": "A claim", "origin": "paper_claim",
-                                  "evidence": [{"page": 1, "quote": "Evidence"}]}]
+            self.conn.execute("INSERT INTO extractions (sha256, extractor_version, pages_json) VALUES (?, ?, ?)",
+                              (self.sha, "reader-v1", json.dumps(PAGES)))
+        self.kwargs = dict(paper_id=self.paper.id, fingerprint=self.sha, pages=PAGES, extractor_version="reader-v1",
+                           model="claude-haiku-5-5", scope="full_text", extraction_limitations=["figures missing"])
         self.calls = 0
 
     def factory(self):
-        """Return a fake model client and count calls for cache assertions."""
-        def create(**kwargs):
-            self.calls += 1
-            return SimpleNamespace(status="completed", output_text=json.dumps(self.data), usage=None)
-        return SimpleNamespace(responses=SimpleNamespace(create=create))
+        """A scripted agent that corrects one quotation, counting how often a model is needed."""
+        self.calls += 1
+        return ScriptedClient(corrected_run())
 
-    def test_persist_cache_and_invalidate_on_model_or_limitations(self):
+    def test_cache_reuse_and_invalidation_on_model_settings_or_limitations(self):
         first, result, cached = run_analysis(self.conn, self.factory, **self.kwargs)
         self.assertFalse(cached)
         second, same, cached = run_analysis(self.conn, self.factory, **self.kwargs)
-        self.assertTrue(cached)
-        self.assertEqual((first, result), (second, same))
-        self.assertEqual(self.calls, 1)
-        run_analysis(self.conn, self.factory, **(self.kwargs | {"model": "another"}))
+        self.assertEqual((first, cached, self.calls), (second, True, 1))
+        run_analysis(self.conn, self.factory, **(self.kwargs | {"model": "claude-sonnet-5-5"}))
         run_analysis(self.conn, self.factory, **(self.kwargs | {"extraction_limitations": ["new limitation"]}))
-        self.assertEqual(self.calls, 3)
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_runs WHERE status='completed'").fetchone()[0], 3)
-
-    def test_claude_settings_are_part_of_the_cache_key(self):
-        from unittest.mock import patch
         from vaurien_atlas import claude_provider
-        run_analysis(self.conn, self.factory, **self.kwargs)
-        _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs)
-        self.assertTrue(cached)
-        # A different effort level can change the answer, so it must not reuse the cache.
-        with patch.dict(claude_provider.SETTINGS, {"effort": "low"}):
-            _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs)
-        self.assertFalse(cached)
-        self.assertEqual(self.calls, 2)
+        with patch.dict(claude_provider.SETTINGS, {"effort": "low"}):  # a setting that can change the answer
+            run_analysis(self.conn, self.factory, **self.kwargs)
+        self.assertEqual(self.calls, 4)
+
+    def test_analyses_from_before_the_key_change_are_reused(self):
+        # Runs made while the single-call analyst existed had other cache keys; they must not be paid for again.
+        with self.conn:
+            self.conn.execute("""INSERT INTO analysis_runs (id, paper_id, fingerprint, cache_key, model,
+                instruction_version, status, started_at, result_json) VALUES ('00000000-0000-0000-0000-000000000001',
+                ?, ?, 'old-key', 'claude-haiku-5-5', 'analyst_agent_v1', 'completed', 'earlier', ?)""",
+                (str(self.paper.id), self.sha, json.dumps({"analysis": analysis(2), "analysis_status": "complete",
+                                                            "extractor_version": "reader-v1"})))
+        run_id, _, cached = run_analysis(self.conn, self.factory, **self.kwargs)
+        self.assertEqual((str(run_id), cached, self.calls), ("00000000-0000-0000-0000-000000000001", True, 0))
 
     def test_failure_recorded_and_never_reused(self):
         # Error messages may contain sensitive details, so only the type is saved.
@@ -81,17 +77,15 @@ class AnalysisWorkflowTests(unittest.TestCase):
         self.assertEqual(self.calls, 0)
 
     def test_partial_is_cached_and_can_be_explicitly_retried(self):
-        self.data["findings"][0]["evidence"][0]["quote"] = "not found"
-        _, result, cached = run_analysis(self.conn, self.factory, **self.kwargs)
-        self.assertFalse(cached)
-        self.assertEqual(result["analysis_status"], "partial")
-        self.assertEqual(self.calls, 2)
-        _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs)
+        # The agent submits a wrong page once and runs out of turns: a partial draft is kept.
+        partial = lambda: ScriptedClient([turn("tool_use", [tool_use("submit_analysis", analysis(1), "a")])])
+        kwargs = self.kwargs | {"max_turns": 1}
+        _, result, cached = run_analysis(self.conn, partial, **kwargs)
+        self.assertEqual((result["analysis_status"], cached), ("partial", False))
+        _, _, cached = run_analysis(self.conn, partial, **kwargs)
         self.assertTrue(cached)
-        self.assertEqual(self.calls, 2)
-        _, _, cached = run_analysis(self.conn, self.factory, **self.kwargs, retry_partial=True)
+        _, _, cached = run_analysis(self.conn, partial, **kwargs, retry_partial=True)
         self.assertFalse(cached)
-        self.assertEqual(self.calls, 4)
 
 
 if __name__ == "__main__":

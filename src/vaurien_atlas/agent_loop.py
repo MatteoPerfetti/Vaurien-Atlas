@@ -150,7 +150,7 @@ def run_agent(client: Any, *, model: str, system: str, user_content: str, tools:
     """Run one agent to completion or to a limit; never raises for model behaviour.
 
     `client` is the raw Anthropic SDK client (claude_provider.create_anthropic()).
-    API and transport failures raise ClaudeResponseError, as in the single call.
+    API and transport failures raise ClaudeResponseError (see claude_provider.stream_message).
     `on_step` receives each finished turn, e.g. to write a trace to SQLite.
     """
     if max_turns <= 0 or max_cost_usd <= 0 or max_tokens <= 0:

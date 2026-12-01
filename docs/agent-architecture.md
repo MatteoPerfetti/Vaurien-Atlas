@@ -1,5 +1,7 @@
 # Agent architecture
 
+*Written when the agents were first built (2026-11). Since then the single-call analyst and mapper of phase 0 were removed (the agents replaced them), and a third agent, the reading scout, was added: see `scout_agent.py` and the development log.*
+
 This document explains how Vaurien Atlas uses agents, and why each part is
 built the way it is. It is written for learning: every section names the
 design decision, the alternative, and the evidence from real runs.
@@ -16,7 +18,7 @@ process-pdf  (deterministic orchestrator: plain Python, fixed order)
 
 review-list / review-decide  (human decisions)
 export-obsidian              (deterministic, one-way view of SQLite)
-agent-trace / analysis-stats / tools/compare_runs.py  (observability)
+agent-trace / analysis-stats  (observability)
 ```
 
 SQLite is the only source of truth. Agents never accept anything; they can
@@ -114,7 +116,7 @@ an `on_step` callback, so it stays testable without a database.
 
 The agent receives exactly the same bytes as the single call
 (`analyst.pages_payload`), is judged by the same validator and returns the
-same result shape, so `analysis-stats` and `tools/compare_runs.py` can compare
+same result shape, so `analysis-stats` could compare
 them directly. The mode is part of the cache key, and `--fresh` forces a new
 run to measure variability. First measurements (Haiku 5.5, two papers, two to
 three runs each):

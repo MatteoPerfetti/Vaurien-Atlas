@@ -141,9 +141,6 @@ class MapperAgentTests(unittest.TestCase):
                              "--extractor-version", "test", "--agent"])
             self.assertEqual(code, 0)
             self.assertIn("Staged 0 new topics and 1 links", out.getvalue())
-            with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(main(["map-topics", "--db", str(path), "--run", str(self.run_id),
-                                       "--extractor-version", "test", "--agent", "--query", "x"]), 2)
 
 
 if __name__ == "__main__":

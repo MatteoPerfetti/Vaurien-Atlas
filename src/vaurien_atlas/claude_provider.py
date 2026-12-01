@@ -67,14 +67,14 @@ def create_anthropic():
 
 
 def create_client():
-    """Build the `responses.create` adapter used by the single-call analyst and mapper."""
+    """Build the `responses.create` adapter for single structured calls (paper titles, the CV profile)."""
     return ClaudeClient(create_anthropic())
 
 
 def stream_message(client, request: dict):
     """Send one streamed Messages request and return the final message.
 
-    Shared by the single-call adapter and the agent loop so both report errors
+    Shared by the structured-call adapter and the agent loop so both report errors
     the same way: fixed labels only, never provider messages, which could echo
     request content. Streaming avoids HTTP timeouts on long outputs;
     get_final_message() assembles the complete response.

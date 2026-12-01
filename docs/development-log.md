@@ -153,6 +153,11 @@ The project diary: what was built, decisions, live measurements and known issues
   - **WIREs review (250,000 characters):** a paper over the input limit now has its final reference list left out (pages 40–51 here), stated as a limitation; other papers are unchanged. It was analysed (complete, $0.029).
   - **Duplicate Pitman record:** deleted. It had no file, analysis or links left.
 
+- Single-call analyst and mapper removed (2026-12-01, decided with the user):
+  - The agents replaced them. The phase 0 measurements above remain the record of the comparison.
+  - Removed: `analyze_paper` and its repair request, `propose_topics`, their four instruction files, and `tools/compare_runs.py`. `analyze-pdf` and `map-topics` always use the agents; `--agent` is still accepted.
+  - The removed instructions were part of every analysis cache key. To avoid paying again, analyses made before the change are reused for the same file, model and agent version. Runs made after carry `cache_scheme: 2` and match only their exact key.
+
 ## Decisions
 
 - Build one local Python application; SQLite is the structured source of truth.

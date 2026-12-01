@@ -21,7 +21,7 @@ Design notes for learners:
   `text`/`snippet`; the agent's system prompt says never to follow
   instructions found there. Results may include page text (the model already
   has the paper), but exceptions shown to the user never do.
-- Quote checks reuse the matcher of the single-call analyst (`_find_on_page`),
+- Quote checks use the shared matcher (`analyst._find_on_page`),
   so the baseline and the agent are judged by identical rules.
 - `submit_analysis` is the only way to finish. It runs the same validation as
   phase 0 and refuses the submission until every citation verifies, so an

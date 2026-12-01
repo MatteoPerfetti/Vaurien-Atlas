@@ -1,20 +1,18 @@
-"""The analyst agent: the phase 0 analysis task, done with tools in a loop.
+"""The analyst agent: read a paper and write a source-checked analysis, with tools in a loop.
 
-Compared with the single call (analyst.analyze_paper), the model can check its
-own quotations (`verify_quote`), look passages up (`search_text`) and is told
-exactly what is wrong when a submission is rejected. It must keep going until
-`submit_analysis` accepts, or a turn or cost limit stops it.
+The model can check its own quotations (`verify_quote`), look passages up
+(`search_text`) and is told exactly what is wrong when a submission is
+rejected. It must keep going until `submit_analysis` accepts, or a turn or
+cost limit stops it. Submissions are validated by `analyst.validate_analysis`.
 
-To keep the comparison with the baseline fair:
-- the paper is sent with exactly the same bytes (analyst.pages_payload);
-- submissions are validated by the same function (analyst.validate_analysis);
-- the result has the same shape as analyze_paper's, so storage, analysis-stats,
-  the mapper and the evidence review commands work unchanged.
+It replaced the single-call analyst of phase 0 (one request plus one repair),
+after measuring that the agent left no unverified quotation in any run for
+1.5-2.5 times the cost (see docs/development-log.md).
 
 If the agent stops without an accepted submission but did submit something
 well-formed, its source-matched claims are kept as a `partial` draft and the
-rest goes to `unverified_claims`, exactly like a failed repair in phase 0.
-Nothing is ever accepted on the user's behalf: the result remains a proposal.
+rest goes to `unverified_claims` for review. Nothing is ever accepted on the
+user's behalf: the result remains a proposal.
 """
 
 from __future__ import annotations

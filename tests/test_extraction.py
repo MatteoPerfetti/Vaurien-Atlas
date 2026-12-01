@@ -107,48 +107,6 @@ class ExtractionTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_cli_defaults_to_claude_haiku_and_reports_tokens(self):
-        import json
-        from vaurien_atlas.analyst import SECTIONS
-        db = str(Path(self.directory.name) / "claude.sqlite3")
-        data = {name: [] for name in SECTIONS}
-        data.update(unknowns=["Unknown"], extraction_limitations=["Figures absent"])
-        requests = []
-        def create(**kwargs):
-            requests.append(kwargs)
-            return types.SimpleNamespace(status="completed", output_text=json.dumps(data), model="claude-haiku-5-5",
-                                         usage=types.SimpleNamespace(input_tokens=1000, output_tokens=500))
-        client = types.SimpleNamespace(responses=types.SimpleNamespace(create=create))
-        out = io.StringIO()
-        with self.fake([Page("Some extracted text")]), \
-             patch("vaurien_atlas.claude_provider.create_client", return_value=client) as factory, \
-             contextlib.redirect_stdout(out):
-            self.assertEqual(main(["import-pdf", str(self.path), "--db", db, "--status", "queued"]), 0)
-            args = ["analyze-pdf", str(self.path), "--db", db]
-            self.assertEqual(main(args), 0)
-            # A cache hit must not construct a client, so it needs no credentials.
-            self.assertEqual(main(args), 0)
-        factory.assert_called_once_with()
-        self.assertEqual((requests[0]["model"], requests[0]["max_output_tokens"]), ("claude-haiku-5-5", 32_000))
-        self.assertIn('"provider": "anthropic-api"', out.getvalue())
-        # 1000 input x $0.10/M + 500 output x $0.50/M
-        self.assertIn("estimated cost: $0.000350", out.getvalue())
 
-    def test_cli_marks_unverified_quote_as_partial(self):
-        import json
-        from vaurien_atlas.analyst import SECTIONS
-        db = str(Path(self.directory.name) / "invalid.sqlite3")
-        data = {name: [] for name in SECTIONS}
-        data.update(unknowns=[], extraction_limitations=[])
-        data["findings"] = [{"text": "Claim", "origin": "paper_claim",
-                             "evidence": [{"page": 1, "quote": "not present"}]}]
-        response = types.SimpleNamespace(status="completed", output_text=json.dumps(data), usage=None)
-        client = types.SimpleNamespace(responses=types.SimpleNamespace(create=lambda **kwargs: response))
-        output = io.StringIO()
-        with self.fake([Page("Private source text")]), \
-             patch("vaurien_atlas.claude_provider.create_client", return_value=client), \
-             contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(main(["import-pdf", str(self.path), "--db", db, "--status", "queued"]), 0)
-            self.assertEqual(main(["analyze-pdf", str(self.path), "--db", db]), 0)
-        self.assertIn("Partial analysis", output.getvalue())
-        self.assertIn('"unverified_claims"', output.getvalue())
+if __name__ == "__main__":
+    unittest.main()

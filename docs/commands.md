@@ -188,40 +188,35 @@ A proposed title is kept only if it occurs on the first two pages; case, spacing
 
 `rename-pdfs` changes only names, inside the folder you give, never content. It renames a file only if its bytes still match the registered fingerprint, so an annotated PDF is skipped. It never overwrites an existing file, updates the database paths, and logs every rename for `--undo`. Programs that refer to files by path, such as reference managers, will lose track of renamed files.
 
-## Agents: analyst, mapper and the full pipeline
+## One paper at a time: analyst and mapper agents
 
-The same tasks can run as tool-using agents (Claude only). Instead of one answer, the model works in a loop with tools: the analyst checks its own quotations (`verify_quote` reports, for example, that a sentence is on page 2, not page 1) and must keep going until `submit_analysis` accepts; the mapper searches existing topics of every review status and reuses them instead of creating duplicates. Both stop at turn and cost limits and never accept anything.
-
-```powershell
-# Analyst agent for one imported PDF (default cost ceiling $0.10)
-.\.venv\Scripts\python -m vaurien_atlas.cli analyze-pdf "C:\path\to\paper.pdf" --db data\atlas.sqlite3 --agent
-# Mapper agent for a completed analysis run (default ceiling $0.05); it chooses its own topic searches
-.\.venv\Scripts\python -m vaurien_atlas.cli map-topics --db data\atlas.sqlite3 --run RUN_UUID --extractor-version EXTRACTOR_VERSION --agent
-# Everything for one PDF: import, extract, analyst agent, mapper agent, then stop for review (ceiling $0.20 per paper)
-.\.venv\Scripts\python -m vaurien_atlas.cli process-pdf "C:\path\to\paper.pdf" --db data\atlas.sqlite3 --status read
-# What an agent did, turn by turn (local only)
-.\.venv\Scripts\python -m vaurien_atlas.cli agent-trace --db data\atlas.sqlite3 --run RUN_UUID
-# Compare single-call and agent runs, and mapper runs (local only)
-.\.venv\Scripts\python tools\compare_runs.py data\atlas.sqlite3
-```
-
-`process-pdf` is idempotent: a rerun reuses every cache and never maps the same analysis twice, so it costs nothing. A partial analysis stops before mapping unless `--allow-partial` is given. The agent mode is part of the analysis cache key; `analyze-pdf --fresh` forces a new paid run, to measure how much results vary. With Haiku 5.5 the analyst agent cost about 1.5-2.6 cents per paper in the first runs (1.5-2.5 times the single call) and completed every run without pending quotations; the mapper agent cost under half a cent per paper. Each agent run and turn is recorded in the `agent_runs` and `agent_steps` tables (schema version 7). Tool arguments are stored in short form; page text is not copied there.
-
-## Single-call analyst (phase 0 baseline)
-
-The default route calls Claude through the official Anthropic SDK and the paid Anthropic API, billed per token from prepaid Console credits; a Claude Pro/Max subscription does not cover these calls. The Anthropic SDK is installed with the package; set `ANTHROPIC_API_KEY` in your environment or sign in with `ant auth login`. Never put the key in the repository. A spending limit in the Console is recommended.
+Normally `update` and the watcher do this for every new PDF. These commands do it by hand, for one paper.
 
 ```powershell
-.\.venv\Scripts\python -m vaurien_atlas.cli analyze-pdf "C:\path\to\paper.pdf" --db data\atlas.sqlite3
+# Everything for one PDF: import, extract, title, OpenAlex topics, analyst agent (ceiling $0.15 per paper)
+.\.venv\Scripts\python -m vaurien_atlas.cli process-pdf "C:\path\to\paper.pdf" --status read
+# Only the analysis, for a PDF already imported (default ceiling $0.10)
+.\.venv\Scripts\python -m vaurien_atlas.cli analyze-pdf "C:\path\to\paper.pdf"
+# What an agent did, turn by turn, and a table of all analysis runs (local only)
+.\.venv\Scripts\python -m vaurien_atlas.cli agent-trace --run RUN_UUID
+.\.venv\Scripts\python -m vaurien_atlas.cli analysis-stats
 ```
 
-On a cache miss this sends the extracted text to Anthropic. It uses `claude-haiku-5-5`, the cheapest current Claude model ($0.10 input / $0.50 output per million tokens, roughly a cent or less per paper), with adaptive thinking at `high` effort and a 32,000-token output ceiling, since thinking counts toward that limit; the mapper uses 16,000. Only generated tokens are billed. Pass `--model claude-sonnet-5-5` ($2 / $10) or `--model claude-opus-5-5` ($4 / $20) to compare quality against cost; the model is part of the cache key, so each model's runs are kept apart. For Sonnet and Opus, server-side refusal fallbacks are enabled (`fallbacks: "default"`): if a safety classifier declines a request, for example a false positive on a biology paper, the API retries on a model Anthropic chooses for that category, and the result records it as `served_model`. Haiku 5.5 has no server-side fallback, so a decline there is reported as a `ClaudeResponseError` with its category; retry with another model if that happens. Only transient transport errors (rate limits, server errors, network) are retried, at most twice; a completed analysis is never re-requested automatically. Refusals, truncated outputs and API errors are reported with fixed labels only, never with provider messages. These settings are part of the analysis cache key. This is phase 0 of the agentic roadmap in [development-log.md](development-log.md): a single structured call per step that later tool-using agents will be measured against.
+The analyst is a Claude agent working in a loop with tools. It reads pages (`get_page`), looks passages up (`search_text`) and checks its own quotations (`verify_quote` reports, for example, that a sentence is on page 2, not page 1). It must keep going until `submit_analysis` accepts every quotation, or a turn or cost limit stops it. Then the source-matched claims are kept as a `partial` draft and the rest goes to `unverified_claims` for review.
 
-`vaurien_atlas.analyst.analyze_paper` accepts any client with the shared `responses.create` shape (`claude_provider.ClaudeClient`), an explicitly chosen model, numbered page texts as a tuple, scope and extraction limitations. It makes one analysis request without silent truncation, plus at most one targeted repair request if quotations fail source validation. Its schema separates paper claims, background and interpretations and requires supporting quotations. Local validation checks each quote appears on the stated page. Only extraction layout may differ: runs of whitespace, and words split by a hyphen at a line end (`equa-` + line break + `tion` matches `equation`). The exact page text is recorded; different words, letters, case, punctuation or page numbers are never silently repaired. On the first real paper about 80% of rejected quotations were such hyphenation artifacts. The repair call may propose replacement quotations from the same pages, and every replacement is rechecked. If support is still missing, the result is labeled `partial`: the affected claims are kept separately in `unverified_claims`, while the remaining analysis contains only source-matched quotations. The mapper requires explicit `--allow-partial` to use that subset. Neither a source match nor a partial result proves scientific accuracy; inspect the original paper. Instructions are versioned in `src/vaurien_atlas/instructions/`.
+Quotations are matched against the page text, and only layout differences are tolerated: runs of whitespace, and words split by a hyphen at a line end. The exact page text is recorded. A paper longer than the input limit (200,000 characters) has its final reference list left out, which the analysis states as a limitation. A source match does not prove scientific accuracy, and analyses are always labelled as generated and unreviewed.
 
-The analyst has deterministic mocked tests and live runs on four real papers through the Claude route (see the tables in [development-log.md](development-log.md)). A scientific evaluation across representative papers has not been completed. Empty sections and unknowns are allowed. Treat outputs as proposals for review.
+Model and cost:
+- The default model is `claude-haiku-5-5` ($0.10 / $0.50 per million input / output tokens), with adaptive thinking and prompt caching of the paper across turns. An analysis costs about 1.5–3 cents.
+- `--model claude-sonnet-5-5` or `--model claude-opus-5-5` compares quality against cost. For those two, server-side refusal fallbacks are enabled, and the model that actually answered is recorded as `served_model`.
+- Only transient transport errors are retried, at most twice. Refusals and API errors are reported with fixed labels only.
 
-Compare recorded runs with `.\.venv\Scripts\python -m vaurien_atlas.cli analysis-stats --db data\atlas.sqlite3`. It uses only local SQLite and shows each run's status, duration, source-matched and pending quotations (rechecked with the current matcher), tokens and an estimated cost at Anthropic list prices. Prices are hard-coded in `metrics.py` as of November 2026 and must be checked against the pricing page. Models without a price, and runs without token counts, show no estimate.
+Caching:
+- Every input that can change the answer is part of the cache key: pages, model and settings, agent instructions and tools, limits.
+- Asking again is free; `--fresh` forces a new paid run, and `--retry-partial` reruns a partial one.
+- Analyses made before the single-call analyst was removed (2026-12) are still reused for the same file and model.
+
+Every run and turn is recorded in `agent_runs` and `agent_steps`. Tool arguments are stored in short form; page text is not copied there.
 
 ## Review analysis evidence
 
@@ -236,18 +231,19 @@ Use the run ID and extractor version reported by `analyze-pdf`. These operations
 
 `evidence-list` separates source-matched evidence from pending quotations; its claim and evidence indices refer to the original unverified claims. Use `--action reject` without `--page` or `--quote` to discard an unsupported citation. `evidence-revise` can replace or reject a source-matched citation when it does not support the claim; its indices are 1-based positions in the current `analysis-show` output, and can change after an edit. If the last matched citation is removed, the claim leaves the source-matched subset. Each decision is stored locally with an audit history; it does not assert scientific accuracy. Existing partial runs can be inspected without a new model call; older runs did not record their extraction version, so use the version originally displayed for that run. There is no graphical interface or automatic semantic approval.
 
-## Propose and review topics
+## Topic mapper agent and review
 
-After completing an analysis, note its run ID and extractor version printed by `analyze-pdf`. The following command sends the analysis and a bounded set of accepted topic candidates to the model, then stages proposals for review. `--query` can be repeated up to five times; without it the candidate set is empty. Select meaningful search terms because this first version does not automatically retrieve semantically similar topics.
+Topics come from OpenAlex automatically. The mapper agent is kept for proposing extra topics where OpenAlex is too broad (roadmap step 2b). It searches all existing topics (accepted, proposed and rejected) before proposing a new one, and every link must quote the analysis and the page. Its proposals wait for your review.
 
 ```powershell
-.\.venv\Scripts\python -m vaurien_atlas.cli map-topics --db data\atlas.sqlite3 --run RUN_UUID --extractor-version EXTRACTOR_VERSION --query feedback
-.\.venv\Scripts\python -m vaurien_atlas.cli review-list --db data\atlas.sqlite3
-.\.venv\Scripts\python -m vaurien_atlas.cli review-decide --db data\atlas.sqlite3 --kind topic --id TOPIC_UUID --decision accepted
-.\.venv\Scripts\python -m vaurien_atlas.cli review-decide --db data\atlas.sqlite3 --kind relationship --id RELATIONSHIP_UUID --decision accepted
+# Propose topics for one completed analysis run (default ceiling $0.05)
+.\.venv\Scripts\python -m vaurien_atlas.cli map-topics --run RUN_UUID --extractor-version EXTRACTOR_VERSION
+# Review
+.\.venv\Scripts\python -m vaurien_atlas.cli review-list
+.\.venv\Scripts\python -m vaurien_atlas.cli review-decide --accept 8b298121 --reject 5a6b7c8d --with-links
 ```
 
-Use `rejected` to reject a proposal. A topic must be accepted before a relationship to it can be accepted. A decision cannot yet be changed or edited through the CLI; inspect definitions and cited passages before deciding. For a partial analysis, mapping requires an explicit `--allow-partial` flag and uses only the source-matched subset; unverified claims are excluded. The mapper only proposes paper–topic links, not topic prerequisites or aliases, and its output is not automatically accepted. Quotes must occur in the saved analysis and on the corresponding extracted page, but human review is needed to judge meaning and topic specificity. The mapper uses Claude with the same defaults as the analyst. Mapper calls are bounded and never re-requested automatically; only transient transport errors are retried. The single-call mapper does not persist its usage; the mapper agent (`--agent`) records it in `agent_runs`. In the first live agent runs on four papers, killer whale and machine learning topics stayed separate and two related safe-exploration papers shared five topics; topic quality has not been evaluated beyond inspection.
+A topic must be accepted before a link to it can be. `--allow-partial` maps only the source-matched part of a partial analysis. `process-pdf --with-mapper` runs the mapper after the analyst.
 
 ## Manual import
 

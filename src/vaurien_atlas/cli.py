@@ -1,8 +1,10 @@
-"""Command-line entry point: manual import, model-backed analysis and mapping, local review.
+"""Command-line entry point for every Vaurien Atlas command (`--help` groups them by purpose).
 
-Model calls happen only in analyze-pdf (on a cache miss), map-topics and
-process-pdf; every other command (including agent-trace) reads or updates
-local SQLite only.
+Paid model calls happen only in update / watch (new papers, suggestion
+refreshes), process-pdf, analyze-pdf and map-topics on a cache miss, suggest,
+profile-build and extract-titles. Everything else reads or updates local
+SQLite, the paper folders or the vault, and init / autostart / status set the
+application up. Errors are reported with controlled messages only.
 """
 
 import argparse
@@ -26,18 +28,6 @@ from vaurien_atlas.storage import initialize_database, open_database
 def _resolve_model(args) -> str:
     """Use the explicit --model, or the default Claude model."""
     return args.model or CLAUDE_DEFAULT_MODEL
-
-
-def _make_client(model: str):
-    """Construct the Claude client; called only when a model call is needed (a cache hit needs no key)."""
-    from vaurien_atlas.claude_provider import create_client
-    return create_client()
-
-
-def _max_output_tokens(*, mapper: bool) -> int:
-    """Claude counts thinking toward the output limit, so it needs a larger budget."""
-    from vaurien_atlas.claude_provider import ANALYST_MAX_OUTPUT_TOKENS, MAPPER_MAX_OUTPUT_TOKENS
-    return MAPPER_MAX_OUTPUT_TOKENS if mapper else ANALYST_MAX_OUTPUT_TOKENS
 
 
 def _describe_failure(exc: Exception) -> str:
@@ -255,14 +245,13 @@ def main(argv: list[str] | None = None) -> int:
     command.add_argument("pdf", help="path to the original PDF")
     command.add_argument("--db", help="SQLite database path; parent must exist")
     command.add_argument("--status", required=True, choices=[s.value for s in ReadingStatus])
-    analyze = sub.add_parser("analyze-pdf", help="analyze a previously imported PDF using a model")
+    analyze = sub.add_parser("analyze-pdf", help="analyze an imported PDF with the analyst agent")
     analyze.add_argument("pdf", help="path previously registered with import-pdf")
     analyze.add_argument("--db", help="existing SQLite database path")
     analyze.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
     analyze.add_argument("--retry-partial", action="store_true", help="rerun a cached partial analysis")
-    analyze.add_argument("--agent", action="store_true",
-                         help="use the tool-using analyst agent instead of a single call")
-    analyze.add_argument("--max-cost", type=float, help="agent cost ceiling in USD for this run (default 0.10)")
+    analyze.add_argument("--agent", action="store_true", help=argparse.SUPPRESS)  # accepted: the agent is the only mode
+    analyze.add_argument("--max-cost", type=float, help="cost ceiling in USD for this run (default 0.10)")
     analyze.add_argument("--fresh", action="store_true",
                          help="ignore the cache and make a new paid run (e.g. to measure run-to-run variability)")
     pending = sub.add_parser("review-list", help="show pending topic and relationship proposals")
@@ -311,15 +300,13 @@ def main(argv: list[str] | None = None) -> int:
     revise.add_argument("--action", required=True, choices=("replace", "reject"))
     revise.add_argument("--page", type=int)
     revise.add_argument("--quote")
-    mapping = sub.add_parser("map-topics", help="propose topic links from a completed analysis")
+    mapping = sub.add_parser("map-topics", help="let the mapper agent propose topic links from a completed analysis")
     mapping.add_argument("--db")
     mapping.add_argument("--run", required=True, help="completed analysis run UUID")
     mapping.add_argument("--extractor-version", required=True, help="version used for the analysis source")
     mapping.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
-    mapping.add_argument("--query", action="append", default=[], help="literal candidate search; may be repeated")
     mapping.add_argument("--allow-partial", action="store_true", help="explicitly map only source-matched claims from a partial analysis")
-    mapping.add_argument("--agent", action="store_true",
-                         help="use the mapper agent, which searches all topics itself")
+    mapping.add_argument("--agent", action="store_true", help=argparse.SUPPRESS)  # accepted: the agent is the only mode
     mapping.add_argument("--max-cost", type=float, help="agent cost ceiling in USD for this run (default 0.05)")
     stats = sub.add_parser("analysis-stats", help="compare recorded analysis runs (local only, no model call)")
     stats.add_argument("--db")
@@ -711,54 +698,24 @@ def main(argv: list[str] | None = None) -> int:
                     print(line)
                 return 0
             if args.command == "map-topics":
-                from vaurien_atlas.storage import search_topics
-                from vaurien_atlas.topic_mapper import VERSION, propose_topics, stage_proposals
+                from vaurien_atlas.claude_provider import create_anthropic
+                from vaurien_atlas.mapper_agent import DEFAULT_MAX_COST_USD, run_mapper_agent
                 run_id = UUID(args.run)
-                if len(args.query) > 5:
-                    raise ValueError("at most five candidate queries are allowed")
-                if args.max_cost is not None and (not args.agent or args.max_cost <= 0):
-                    raise ValueError("--max-cost needs --agent and a positive amount")
-                if args.agent:
-                    if args.query:
-                        raise ValueError("the mapper agent searches topics itself (no --query)")
-                    from vaurien_atlas.claude_provider import create_anthropic
-                    from vaurien_atlas.mapper_agent import DEFAULT_MAX_COST_USD, run_mapper_agent
-                    model = _resolve_model(args)
-                    try:
-                        summary, _ = run_mapper_agent(create_anthropic(), connection, analysis_run_id=run_id,
-                            extractor_version=args.extractor_version, model=model, allow_partial=args.allow_partial,
-                            max_cost_usd=args.max_cost or DEFAULT_MAX_COST_USD)
-                    except Exception as exc:
-                        print(f"Mapper agent failed ({_describe_failure(exc)}); no proposals were staged. "
-                              f"See agent-trace --run {run_id}.", file=sys.stderr)
-                        return 2
-                    cost = summary["cost_usd"]
-                    print(f"Staged {summary['new_topics']} new topics and {summary['links']} links for review "
-                          f"({summary['reused_topics']} reuse existing topics); {summary['turns']} turns, "
-                          f"estimated cost {'unknown' if cost is None else f'${cost:.6f}'}. "
-                          f"Trace: agent-trace --run {summary['agent_run']}")
-                    return 0
-                from vaurien_atlas.topic_mapper import load_mapping_source
-                paper_id, analysis, pages = load_mapping_source(connection, run_id, args.extractor_version,
-                                                                args.allow_partial)
-                # Retrieve only bounded candidates selected by explicit search terms.
-                candidates = {}
-                for query in args.query:
-                    for topic in search_topics(connection, query, limit=10):
-                        candidates[topic.id] = topic
-                candidates = tuple(candidates.values())
-                model = _resolve_model(args)
+                if args.max_cost is not None and args.max_cost <= 0:
+                    raise ValueError("--max-cost must be positive")
                 try:
-                    client = _make_client(model)
-                    proposals = propose_topics(client, model=model, analysis=analysis, pages=pages, candidates=candidates,
-                                               max_output_tokens=_max_output_tokens(mapper=True))
-                    stage_proposals(connection, paper_id=UUID(paper_id), proposals=proposals, analysis=analysis,
-                        pages=pages, candidates=candidates, provenance=f"{VERSION}; provider=anthropic-api; model={model}; analysis={run_id}",
-                        analysis_run_id=run_id, extractor_version=args.extractor_version, allow_partial=args.allow_partial)
+                    summary, _ = run_mapper_agent(create_anthropic(), connection, analysis_run_id=run_id,
+                        extractor_version=args.extractor_version, model=_resolve_model(args),
+                        allow_partial=args.allow_partial, max_cost_usd=args.max_cost or DEFAULT_MAX_COST_USD)
                 except Exception as exc:
-                    print(f"Mapper failed ({_describe_failure(exc)}); no proposals were staged.", file=sys.stderr)
+                    print(f"Mapper agent failed ({_describe_failure(exc)}); no proposals were staged. "
+                          f"See agent-trace --run {run_id}.", file=sys.stderr)
                     return 2
-                print(f"Staged {len(proposals['new_topics'])} new topics and {len(proposals['links'])} links for review.")
+                cost = summary["cost_usd"]
+                print(f"Staged {summary['new_topics']} new topics and {summary['links']} links for review "
+                      f"({summary['reused_topics']} reuse existing topics); {summary['turns']} turns, "
+                      f"estimated cost {'unknown' if cost is None else f'${cost:.6f}'}. "
+                      f"Trace: agent-trace --run {summary['agent_run']}")
                 return 0
             if args.command == "analyze-pdf":
                 # Only analyze a path that was already registered in this database.
@@ -777,20 +734,16 @@ def main(argv: list[str] | None = None) -> int:
                 from vaurien_atlas.pipeline import extraction_limitations
                 limitations = extraction_limitations(extraction)
                 model = _resolve_model(args)
-                if args.max_cost is not None and (not args.agent or args.max_cost <= 0):
-                    raise ValueError("--max-cost needs --agent and a positive amount")
-                if args.agent:
-                    from vaurien_atlas.claude_provider import create_anthropic as factory
-                else:
-                    factory = lambda: _make_client(model)
+                if args.max_cost is not None and args.max_cost <= 0:
+                    raise ValueError("--max-cost must be positive")
+                from vaurien_atlas.claude_provider import create_anthropic as factory
                 try:
                     # The client factory runs only on a cache miss, so a cache hit needs no credentials.
                     run_id, result, cached = run_analysis(connection, factory,
                         paper_id=UUID(row[1]), fingerprint=row[0], pages=extraction.pages,
                         extractor_version=extraction.extractor_version, model=model, scope="full_text",
                         extraction_limitations=limitations, retry_partial=args.retry_partial,
-                        max_output_tokens=_max_output_tokens(mapper=False),
-                        mode="agent" if args.agent else "single", max_cost_usd=args.max_cost, fresh=args.fresh)
+                        max_cost_usd=args.max_cost, fresh=args.fresh)
                 except Exception as exc:
                     print(f"Analysis failed ({_describe_failure(exc)}); see analysis-stats for the run status.", file=sys.stderr)
                     return 2

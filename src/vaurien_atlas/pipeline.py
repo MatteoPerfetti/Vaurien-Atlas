@@ -70,7 +70,7 @@ class PipelineReport:
 
 
 def _already_mapped(connection: sqlite3.Connection, analysis_run_id: str) -> bool:
-    """True if a mapper (single call or agent) already staged links from this analysis."""
+    """True if the mapper (or, before 2026-12, the single-call mapper) already staged links from this analysis."""
     return connection.execute("SELECT 1 FROM relationships WHERE provenance LIKE ? LIMIT 1",
                               (f"%analysis={analysis_run_id}%",)).fetchone() is not None
 
@@ -148,7 +148,7 @@ def process_pdf(connection: sqlite3.Connection, pdf: str, *, status: ReadingStat
             connection, get_client, paper_id=registration.paper_id, fingerprint=registration.sha256,
             pages=extraction.pages, extractor_version=extraction.extractor_version, model=model,
             scope="full_text", extraction_limitations=extraction_limitations(extraction),
-            max_output_tokens=32_000, mode="agent",
+            max_output_tokens=32_000,
             max_cost_usd=min(ANALYST_MAX_COST, max_cost_usd))
     except Exception as exc:
         from .claude_provider import ClaudeResponseError
