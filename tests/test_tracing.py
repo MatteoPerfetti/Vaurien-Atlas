@@ -66,20 +66,20 @@ class TracingTests(unittest.TestCase):
         self.addCleanup(conn.close)
         initialize_database(conn)
         # Undo versions 7 to 10 to simulate a version 6 database.
-        for table in ("agent_steps", "suggestions", "suggestion_runs", "scout_prompts", "profiles", "reader_prompts", "agent_runs",
+        for table in ("agent_steps", "suggestions", "suggestion_runs", "scout_prompts", "profiles", "reader_prompts", "suggestion_feedback", "agent_runs",
                       "paper_metadata", "file_renames", "external_works", "topic_sources"):
             conn.execute(f"DROP TABLE {table}")
         conn.execute("PRAGMA user_version = 6")
         conn.commit()
         initialize_database(conn)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM agent_runs").fetchone()[0], 0)
 
     def test_version_nine_keeps_traces_and_allows_scout_runs(self):
         # Version 10 copies agent_runs into a new table; existing runs and their steps must survive.
         tracer = AgentTracer(self.conn, kind="analyst", model="m")
         tracer.on_step(step(1))
-        for table in ("suggestions", "suggestion_runs", "scout_prompts", "profiles", "reader_prompts"):
+        for table in ("suggestion_feedback", "suggestions", "suggestion_runs", "scout_prompts", "profiles", "reader_prompts"):
             self.conn.execute(f"DROP TABLE {table}")
         self.conn.execute("PRAGMA user_version = 9")
         self.conn.commit()

@@ -130,6 +130,11 @@
     - 7 suggestions were made from all three sources, for $0.0147.
     - Several were at the AI-for-science and cleantech intersection, for example Bayesian optimisation for self-driving materials labs and for polymer electrolytes.
 
+- Evaluations E1 and E2 (2026-12-01, see [docs/evaluation-plan.md](docs/evaluation-plan.md)):
+  - Schema version 12 adds `suggestion_feedback` (ratings) and `suggestion_runs.input_json` (each refresh frozen: candidates with abstracts, reader lines, library, earlier suggestions and the scout's search results).
+  - The prompts window has a "Rate suggestions" tab. Works rated not for me or already known are never offered again, and scout instructions v3 show every rating to the scout.
+  - The analyst evaluation is postponed by decision: recommending well is the system's purpose, and the analyst's citations are already verified.
+
 ## Decisions
 
 - Build one local Python application; SQLite is the structured source of truth.
@@ -152,7 +157,7 @@
 1. Analyst agent: hand-written tool loop with `get_page`, `search_text`, `verify_quote` and `submit_analysis`; submission is rejected until quotations validate. Bounded turns (done, live-tested).
 2. Tracing: `agent_runs` / `agent_steps` tables recording each turn, tool call, token count and stop reason (done).
 3. Mapper agent: tools to search accepted and proposed topics, read a topic and propose a link; read-only database access except staging proposals. Resolves name collisions with proposed topics (done, live-tested).
-4. Evaluations: a small reference set; compare phase 0 with the agents on matched quotations, link quality and cost per paper (first measurement done with `tools/compare_runs.py`; a semantic reference set is still missing).
+4. Evaluations: scout first (E1 ratings and E2 frozen refreshes done; E3 metrics and LLM judge, then E4 replays, once 20–30 ratings exist); analyst evaluation postponed. See docs/evaluation-plan.md.
 5. Orchestration: deterministic `process-pdf` pipeline (done). Still to do: a literature scout using server-side web search, an orchestrating research-assistant agent that uses the two agents as tools, and an on-demand learning planner.
 
 See [docs/agent-architecture.md](docs/agent-architecture.md) for the design and the reasons behind it.

@@ -17,7 +17,7 @@ from vaurien_atlas.profile import redact, verify
 from vaurien_atlas.scout_agent import run_scout
 from vaurien_atlas.knowledge import ReviewStatus, Topic
 from vaurien_atlas.storage import initialize_database, open_database, save_paper, save_topic
-from vaurien_atlas.suggestions import (active_suggestions, find_candidates, record_answer, refresh_due,
+from vaurien_atlas.suggestions import (active_suggestions, find_candidates, rate, record_answer, refresh_due,
                                        suggestion_history)
 
 try:
@@ -130,6 +130,30 @@ class ScoutTests(ScoutLibrary):
         self.assertEqual(active[0]["from_papers"][0] in self.ids.values(), True)
         # The scout's trace is recorded like the other agents'.
         self.assertEqual(self.conn.execute("SELECT kind, status FROM agent_runs").fetchone(), ("scout", "finished"))
+
+    def test_ratings_steer_the_next_refresh_and_every_refresh_is_frozen(self):
+        self.make_suggestions()
+        first = self.conn.execute("SELECT input_json FROM suggestion_runs").fetchone()[0]
+        frozen = json.loads(first)
+        self.assertEqual(sorted(c["work_id"] for c in frozen["candidates"]), ["W10", "W13"])
+        self.assertIn("abstract", frozen["candidates"][0])  # enough to replay without OpenAlex
+        rate(self.conn, "W10", "known")
+        rate(self.conn, "W13", "useful")
+        self.assertEqual({s["work_id"]: s["rating"] for s in suggestion_history(self.conn, NOW)},
+                         {"W10": "known", "W13": "useful"})
+        # Next refresh: the known work is no longer a candidate, and the scout sees both ratings.
+        retry = {"work_id": "W10", "kind": "deepen", "from_papers": [self.short("W1")], "profile_basis": "",
+                 "reason": "The foundation model that both of your forecasting papers build on.",
+                 "abstract_quote": "strong zero-shot accuracy across domains"}
+        keep = dict(retry, work_id="W13", kind="prepare", from_papers=[self.short("W2")])
+        client = ScriptedClient([turn("tool_use", [tool_use("submit_suggestions", {"suggestions": [retry]}, "a")]),
+                                 turn("tool_use", [tool_use("submit_suggestions", {"suggestions": [keep]}, "b")])])
+        run_scout(self.conn, client, model="claude-haiku-5-5", get=fake_openalex, now=NOW + timedelta(days=7),
+                  undermind=lambda themes: {"results": [], "cost_usd": 0.0})
+        problems = json.loads(client.requests[1]["messages"][-1]["content"][0]["content"])["problems"]
+        self.assertTrue(any("'W10' is not a candidate" in p for p in problems))
+        sent = client.requests[0]["messages"][0]["content"][0]["text"]
+        self.assertIn('"rating": "known"', sent)
 
     def test_refresh_is_asked_every_week_and_keep_extends_the_map(self):
         self.assertTrue(refresh_due(self.conn, NOW))  # never refreshed

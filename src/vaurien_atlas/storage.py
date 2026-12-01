@@ -19,15 +19,15 @@ def open_database(path: str | Path) -> sqlite3.Connection:
 
 
 def initialize_database(connection: sqlite3.Connection) -> None:
-    """Create schema version 11 or upgrade an earlier supported database.
+    """Create schema version 12 or upgrade an earlier supported database.
 
     This commits schema initialization or migration.
     """
     # Refuse unknown schemas rather than guessing how to migrate their data.
     version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version == 11:
+    if version == 12:
         return
-    if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+    if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
         raise ValueError(f"unsupported database schema version: {version}")
     if version == 0 and connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
         raise ValueError("cannot initialize a nonempty unversioned database")
@@ -98,9 +98,11 @@ def _migrate(connection: sqlite3.Connection, version: int) -> None:
             _create_suggestion_schema(connection, rebuild_agent_runs=True)
         if version < 11:
             _create_prompt_schema(connection)
+        if version < 12:
+            _create_evaluation_schema(connection)
         if connection.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("migration would leave broken references")
-        connection.execute("PRAGMA user_version = 11")
+        connection.execute("PRAGMA user_version = 12")
 
 
 _AGENT_RUNS_COLUMNS = """(
@@ -112,6 +114,27 @@ _AGENT_RUNS_COLUMNS = """(
     cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
     cost_usd REAL, error TEXT
 )"""
+
+
+def _create_evaluation_schema(connection: sqlite3.Connection) -> None:
+    """What is needed to measure the scout (schema version 12).
+
+    - `suggestion_feedback`: the reader's rating of a suggested work (useful,
+      not for me, already known), from the prompts window. One row per
+      rating; the newest counts. Adoption (the PDF added to the library) is
+      not stored here: it is read from `external_works` when needed.
+    - `suggestion_runs.input_json`: everything the scout received in that
+      refresh (candidates with abstracts, reader lines, library, earlier
+      suggestions) plus the results of its own searches, so the same refresh
+      can be replayed later with another model or other instructions.
+    """
+    connection.execute("""CREATE TABLE suggestion_feedback (
+        work_id TEXT NOT NULL, run_id TEXT REFERENCES suggestion_runs(id),
+        verdict TEXT NOT NULL CHECK (verdict IN ('useful', 'not_useful', 'known')),
+        rated_at TEXT NOT NULL
+    )""")
+    connection.execute("CREATE INDEX suggestion_feedback_work_idx ON suggestion_feedback(work_id)")
+    connection.execute("ALTER TABLE suggestion_runs ADD COLUMN input_json TEXT")
 
 
 def _create_prompt_schema(connection: sqlite3.Connection) -> None:

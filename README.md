@@ -240,6 +240,8 @@ A desktop shortcut, **Vaurien Atlas - My prompts**, opens a small window (`pytho
 - **Add a note**: any free prompt, such as a theme you liked or a question. Every note in use feeds the next searches.
 - **All prompts**: everything you have written, newest first. A note can be switched off and on again, never deleted.
 
+A second tab, **Rate suggestions**, lists the suggestions on the map. Each can optionally be rated *useful*, *not for me* or *already known*. A work rated *not for me* or *already known* is not offered again, and the scout sees every rating at the next refresh. Ratings are also how the scout is measured; see [docs/evaluation-plan.md](docs/evaluation-plan.md).
+
 A change refreshes the suggestions automatically about two minutes later, while the watcher runs, so several notes written in a row lead to one refresh. The vault note **My prompts** shows the same list.
 
 Every suggestion draws on all the sources:

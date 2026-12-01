@@ -1,7 +1,7 @@
 """A small desktop window to tell the scout what you want: your goal, and notes on themes you liked.
 
 Opened from the desktop shortcut (or `python -m vaurien_atlas.cli prompts`).
-It has three parts:
+Two tabs. "My prompts" has three parts:
 - WHAT I WANT TO DO: the goal. Saving a changed goal keeps the old version.
 - ADD A NOTE: a free prompt, e.g. "I saw a talk on AI for battery materials
   and loved it". Every note is used by the next searches.
@@ -9,6 +9,12 @@ It has three parts:
   off (and on again) but never deleted; double-click shows the full text.
 Each change is saved at once in the database; the watcher notices it and
 refreshes the suggestions a couple of minutes later (see prompts.py).
+
+"Rate suggestions" lists the suggestions on the map, with three optional
+buttons: Useful, Not for me, Already known. Ratings are how the scout is
+measured (see docs/evaluation-plan.md) and they also steer it: works rated
+"not for me" or "already known" are not offered again, and the scout sees
+every rating at the next refresh. Rating does not trigger a refresh.
 
 Built with tkinter, which ships with Python, so nothing extra is installed.
 The window only writes prompts; it never calls a model itself.
@@ -21,6 +27,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .prompts import SETTLE_MINUTES, add_note, current_goal, list_prompts, set_active, set_goal
+from .suggestions import active_suggestions, rate
 
 PAD = 8
 
@@ -42,8 +49,13 @@ def open_window(connection: sqlite3.Connection, fallback_goal: str | None = None
                 messagebox.showerror("Vaurien Atlas", str(exc))
         return run
 
+    notebook = ttk.Notebook(root)
+    notebook.pack(fill="both", expand=True, padx=PAD, pady=(PAD, 0))
+    tab = ttk.Frame(notebook)
+    notebook.add(tab, text="My prompts")
+
     # --- WHAT I WANT TO DO
-    goal_frame = ttk.LabelFrame(root, text="WHAT I WANT TO DO")
+    goal_frame = ttk.LabelFrame(tab, text="WHAT I WANT TO DO")
     goal_frame.pack(fill="x", padx=PAD, pady=(PAD, 0))
     goal_box = tk.Text(goal_frame, height=4, wrap="word", font=("Segoe UI", 10))
     goal_box.pack(fill="x", padx=PAD, pady=PAD)
@@ -58,7 +70,7 @@ def open_window(connection: sqlite3.Connection, fallback_goal: str | None = None
     ttk.Button(goal_frame, text="Save goal", command=guarded(save_goal)).pack(anchor="e", padx=PAD, pady=(0, PAD))
 
     # --- ADD A NOTE
-    note_frame = ttk.LabelFrame(root, text="ADD A NOTE (a theme you liked, a question, anything for the next search)")
+    note_frame = ttk.LabelFrame(tab, text="ADD A NOTE (a theme you liked, a question, anything for the next search)")
     note_frame.pack(fill="x", padx=PAD, pady=(PAD, 0))
     note_box = tk.Text(note_frame, height=4, wrap="word", font=("Segoe UI", 10))
     note_box.pack(fill="x", padx=PAD, pady=PAD)
@@ -71,7 +83,7 @@ def open_window(connection: sqlite3.Connection, fallback_goal: str | None = None
     ttk.Button(note_frame, text="Add note", command=guarded(save_note)).pack(anchor="e", padx=PAD, pady=(0, PAD))
 
     # --- ALL PROMPTS
-    list_frame = ttk.LabelFrame(root, text="ALL PROMPTS (newest first; double-click to read in full)")
+    list_frame = ttk.LabelFrame(tab, text="ALL PROMPTS (newest first; double-click to read in full)")
     list_frame.pack(fill="both", expand=True, padx=PAD, pady=PAD)
     columns = ("date", "type", "state", "text")
     table = ttk.Treeview(list_frame, columns=columns, show="headings", selectmode="browse")
@@ -113,9 +125,70 @@ def open_window(connection: sqlite3.Connection, fallback_goal: str | None = None
         if prompt:
             messagebox.showinfo(f"{prompt['kind'].title()} of {prompt['created_at'][:10]}", prompt["text"])
     table.bind("<Double-1>", show_full)
-    buttons = ttk.Frame(root)
+    buttons = ttk.Frame(tab)
     buttons.pack(fill="x", padx=PAD)
     ttk.Button(buttons, text="Switch selected note on/off", command=guarded(toggle)).pack(side="right")
+    _rating_tab(notebook, connection, status, guarded)
     ttk.Label(root, textvariable=status, foreground="#555555").pack(anchor="w", padx=PAD, pady=PAD)
     refresh_list()
     root.mainloop()
+
+
+VERDICT_LABELS = {"useful": "useful", "not_useful": "not for me", "known": "already known", None: ""}
+
+
+def _rating_tab(notebook: ttk.Notebook, connection: sqlite3.Connection, status: tk.StringVar, guarded) -> None:
+    """The suggestions on the map, each with an optional rating."""
+    tab = ttk.Frame(notebook)
+    notebook.add(tab, text="Rate suggestions")
+    ttk.Label(tab, text="Optional: rate the suggestions you have looked at. Double-click a row to see why it was "
+                        "suggested.", wraplength=760).pack(anchor="w", padx=PAD, pady=(PAD, 0))
+    frame = ttk.Frame(tab)
+    frame.pack(fill="both", expand=True, padx=PAD, pady=PAD)
+    table = ttk.Treeview(frame, columns=("date", "title", "kind", "rating"), show="headings", selectmode="browse")
+    for column, title, width in (("date", "Suggested", 90), ("title", "Paper", 470), ("kind", "Kind", 80),
+                                 ("rating", "Your rating", 100)):
+        table.heading(column, text=title)
+        table.column(column, width=width, stretch=column == "title")
+    scroll = ttk.Scrollbar(frame, orient="vertical", command=table.yview)
+    table.configure(yscrollcommand=scroll.set)
+    table.pack(side="left", fill="both", expand=True)
+    scroll.pack(side="left", fill="y")
+    shown: dict[str, dict] = {}
+
+    def refresh():
+        table.delete(*table.get_children())
+        shown.clear()
+        for item in active_suggestions(connection):
+            shown[item["work_id"]] = item
+            head = " ".join(str(x) for x in (item["first_author"], item["year"]) if x)
+            table.insert("", "end", iid=item["work_id"], values=(
+                item["suggested_at"][:10], f"{head} - {item['title']}" if head else item["title"],
+                item["kind"], VERDICT_LABELS[item["rating"]]))
+
+    def selected() -> dict:
+        chosen = table.selection()
+        if not chosen:
+            raise ValueError("select a suggestion first")
+        return shown[chosen[0]]
+
+    def rater(verdict):
+        def run():
+            item = selected()
+            rate(connection, item["work_id"], verdict)
+            status.set(f"Rated \"{item['title'][:60]}\" as {VERDICT_LABELS[verdict]}."
+                       + (" It will not be suggested again." if verdict != "useful" else ""))
+            refresh()
+        return guarded(run)
+
+    def details(_event=None):
+        if table.selection():
+            item = shown[table.selection()[0]]
+            messagebox.showinfo(item["title"][:80],
+                                f"{item['reason']}\n\nFrom the abstract: \"{item['abstract_quote']}\"")
+    table.bind("<Double-1>", details)
+    buttons = ttk.Frame(tab)
+    buttons.pack(fill="x", padx=PAD, pady=(0, PAD))
+    for verdict, label in (("known", "Already known"), ("not_useful", "Not for me"), ("useful", "Useful")):
+        ttk.Button(buttons, text=label, command=rater(verdict)).pack(side="right", padx=(PAD, 0))
+    refresh()

@@ -43,9 +43,10 @@ from .openalex import Getter, http_get
 from .paper_metadata import display_name, get_metadata
 from .profile import latest_profile, profile_lines
 from .prompts import interest_lines, search_themes
-from .suggestions import confirm_on_openalex, find_candidates, search_works, themed_candidates
+from .suggestions import confirm_on_openalex, find_candidates, ratings, search_works, themed_candidates
 
-SCOUT_VERSION = "scout_agent_v2"
+# v3 adds the reader's ratings; v2 stays in instructions/ so old refreshes can be replayed with it.
+SCOUT_VERSION = "scout_agent_v3"
 KINDS = ("deepen", "prepare", "fill_gap", "explore")
 MAX_SUGGESTIONS = 10
 MIN_SUGGESTIONS = 5
@@ -85,6 +86,7 @@ class ScoutTools:
         self.profile_text = "\n".join(profile_text)
         self.search = search
         self.searches = 0
+        self.search_log: dict[str, list[dict]] = {}  # query -> results, frozen for replays
         self.accepted: list[dict] | None = None
         self.rejected = 0
 
@@ -141,7 +143,9 @@ class ScoutTools:
             return _error(f"search limit reached ({MAX_SEARCHES}); choose among the candidates you have")
         self.searches += 1
         found = []
-        for candidate in self.search(query):
+        results = self.search(query)
+        self.search_log[query] = results
+        for candidate in results:
             known = self.candidates.get(candidate["work_id"])
             if known:
                 known["found_by"] = sorted(set(known["found_by"]) | {"search"})
@@ -238,9 +242,17 @@ def library_overview(connection: sqlite3.Connection) -> dict[str, dict]:
 
 
 def previous_suggestions(connection: sqlite3.Connection) -> list[dict]:
-    return [{"work_id": w, "title": t, "times": n, "last": last} for w, t, n, last in connection.execute(
-        """SELECT work_id, MAX(title), COUNT(*), MAX(suggested_at) FROM suggestions GROUP BY work_id
-           ORDER BY MAX(suggested_at) DESC LIMIT 60""")]
+    """Earlier suggestions with the reader's rating, if any (useful, not_useful, known)."""
+    verdicts = ratings(connection)
+    return [{"work_id": w, "title": t, "times": n, "last": last, **({"rating": verdicts[w]} if w in verdicts else {})}
+            for w, t, n, last in connection.execute(
+                """SELECT work_id, MAX(title), COUNT(*), MAX(suggested_at) FROM suggestions GROUP BY work_id
+                   ORDER BY MAX(suggested_at) DESC LIMIT 60""")]
+
+
+def excluded_works(connection: sqlite3.Connection) -> set[str]:
+    """Works the reader already knows or does not want: never offered again."""
+    return {work for work, verdict in ratings(connection).items() if verdict in ("known", "not_useful")}
 
 
 def instructions() -> str:
@@ -301,7 +313,8 @@ def run_scout(connection: sqlite3.Connection, client: Any, *, model: str, goals:
     from_undermind, undermind_status = gather_undermind(connection, search_themes(connection, goals), get, now,
                                                         undermind or undermind_search)
     log(f"Undermind: {undermind_status}")
-    candidates = merge(found["candidates"], from_undermind)
+    excluded = excluded_works(connection)
+    candidates = [c for c in merge(found["candidates"], from_undermind) if c["work_id"] not in excluded]
     candidates = [{**c, "cited_by_library": [p[:SHORT_ID] for p in c["cited_by_library"]],
                    "cites_library": [p[:SHORT_ID] for p in c["cites_library"]]} for c in candidates]
     run_id = str(uuid4())
@@ -314,7 +327,7 @@ def run_scout(connection: sqlite3.Connection, client: Any, *, model: str, goals:
     def searcher(query: str) -> list[dict]:
         works = search_works(query, get, now)
         return [{**c, "cited_by_library": [], "cites_library": []}
-                for c in themed_candidates(connection, works, "search", now)]
+                for c in themed_candidates(connection, works, "search", now) if c["work_id"] not in excluded]
     tools = ScoutTools(candidates, library, lines, search=searcher if lines else None)
     if not candidates and not lines:
         _finish_run(connection, run_id, "completed", None, None)
@@ -333,8 +346,10 @@ def run_scout(connection: sqlite3.Connection, client: Any, *, model: str, goals:
                             on_step=tracer.on_step)
     except Exception as exc:
         tracer.fail(exc)
+        _snapshot(connection, run_id, payload, tools)
         _finish_run(connection, run_id, "failed", tracer.run_id, type(exc).__name__)
         raise
+    _snapshot(connection, run_id, payload, tools)
     tracer.finish(outcome)
     if not tools.finished:
         _finish_run(connection, run_id, "failed", tracer.run_id, f"no accepted submission ({outcome.status})")
@@ -366,6 +381,16 @@ def store(connection: sqlite3.Connection, run_id: str, accepted: list[dict], can
                  item["kind"], item["reason"], item["abstract_quote"], item["profile_basis"],
                  json.dumps(from_papers), json.dumps(ties), c["score"], now.isoformat(), expires,
                  json.dumps(sorted(c["found_by"])), item["basis_kind"]))
+
+
+def _snapshot(connection: sqlite3.Connection, run_id: str, payload: dict, tools: ScoutTools) -> None:
+    """Freeze what the scout received, and what its searches returned, so this refresh can be replayed."""
+    frozen = {"version": SCOUT_VERSION, "payload": payload, "reader_lines": tools.lines,
+              "candidates": list(tools.candidates.values()), "searches": tools.search_log,
+              "library": tools.library}
+    with connection:
+        connection.execute("UPDATE suggestion_runs SET input_json=? WHERE id=?",
+                           (json.dumps(frozen, ensure_ascii=False, sort_keys=True), run_id))
 
 
 def _finish_run(connection: sqlite3.Connection, run_id: str, status: str, agent_run: str | None,

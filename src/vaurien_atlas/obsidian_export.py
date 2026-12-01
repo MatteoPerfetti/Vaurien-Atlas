@@ -109,6 +109,7 @@ PROFILE = "My profile.md"
 PROMPTS = "My prompts.md"
 SOURCE_LABELS = {"library": "OpenAlex citations around your library", "search": "the scout's own OpenAlex search",
                  "undermind": "Undermind"}
+RATING_LABELS = {"useful": "useful", "not_useful": "not for me", "known": "already known"}
 KIND_LABELS = {"deepen": "deepens what you have read", "prepare": "prepares a paper in your queue",
                "fill_gap": "fills a gap in your background", "explore": "opens a theme from your prompts"}
 
@@ -591,6 +592,8 @@ def _suggestion_note(item: _Suggestion, lib: _Library) -> tuple[dict, str]:
     box = [f"**Why:** {inline(d['reason'])}", f"**From the abstract:** \"{inline(d['abstract_quote'])}\""]
     box.append("**Builds on:** " + ", ".join(_paper_ref(lib, p) for p in d["from_papers"]))
     box.append("**Found by:** " + " · ".join(SOURCE_LABELS.get(s, s) for s in d.get("found_by") or ["library"]))
+    if d.get("rating"):
+        box.append(f"**Your rating:** {RATING_LABELS[d['rating']]}")
     if d.get("profile_basis"):
         box.append(f"**Motivated by:** {_basis_origin(d, lib)}: \"{inline(d['profile_basis'])}\"")
     links = [f"[OpenAlex](https://openalex.org/{d['work_id']})"]
@@ -663,7 +666,8 @@ def _history_note(lib: _Library) -> tuple[dict, str]:
             again = " · suggested again" if e["dates"].index(e["suggested_at"]) > 0 else ""
             found = ", ".join(SOURCE_LABELS.get(s, s) for s in e.get("found_by") or ["library"])
             lines.append(f"- {_wikilink(paths[e['work_id']], name)} — {KIND_LABELS[e['kind']]} · "
-                         f"*{labels[e['state']]}*{again} · found by {found}")
+                         f"*{labels[e['state']]}*{again} · found by {found}"
+                         + (f" · rated {RATING_LABELS[e['rating']]}" if e.get("rating") else ""))
         lines.append("")
     if not by_run:
         lines += ["- none yet", ""]

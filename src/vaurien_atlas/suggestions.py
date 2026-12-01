@@ -277,6 +277,7 @@ def describe(entry: Candidate, now_year: int) -> dict[str, Any]:
 # in `suggestions` forever (the vault's "Suggestion history" lists them all).
 
 # Weekly, chosen by the user: after reading several papers in a week, fresh suggestions help.
+VERDICTS = ("useful", "not_useful", "known")
 REFRESH_DAYS = 7
 LATER_HOURS = 24
 ANSWERS = ("refresh", "keep", "later", "prompt")  # "prompt": started by a new prompt, not by the question
@@ -325,6 +326,7 @@ def suggestion_history(connection: sqlite3.Connection, now: datetime | None = No
     import json
     now = now or datetime.now(timezone.utc)
     adopted = {row[0] for row in connection.execute("SELECT external_id FROM external_works")}
+    verdicts = ratings(connection)
     rows = connection.execute("""SELECT s.run_id, s.work_id, s.title, s.first_author, s.year, s.doi, s.oa_url,
         s.venue, s.kind, s.reason, s.abstract_quote, s.profile_basis, s.from_papers_json, s.ties_json, s.score,
         s.suggested_at, s.expires_at, r.source, s.sources_json, s.basis_kind
@@ -344,9 +346,36 @@ def suggestion_history(connection: sqlite3.Connection, now: datetime | None = No
                         "ties": json.loads(ties), "score": score_, "suggested_at": suggested_at,
                         "expires_at": expires_at, "source": source, "state": state,
                         "found_by": json.loads(sources), "basis_kind": basis_kind,
+                        "rating": verdicts.get(work_id),
                         "dates": sorted(times[work_id]), "latest": work_id not in seen})
         seen.add(work_id)
     return history
+
+
+def rate(connection: sqlite3.Connection, work_id: str, verdict: str, now: datetime | None = None) -> None:
+    """Record the reader's rating of a suggested work; the newest rating counts.
+
+    "known" and "not_useful" also keep the work out of later refreshes, and
+    every rating is shown to the scout, so it learns what this reader values.
+    """
+    if verdict not in VERDICTS:
+        raise ValueError(f"verdict must be one of {VERDICTS}")
+    run = connection.execute("SELECT run_id FROM suggestions WHERE work_id=? ORDER BY suggested_at DESC LIMIT 1",
+                             (work_id,)).fetchone()
+    if run is None:
+        raise ValueError("this work was never suggested")
+    with connection:
+        connection.execute("INSERT INTO suggestion_feedback VALUES (?, ?, ?, ?)",
+                           (work_id, run[0], verdict, (now or datetime.now(timezone.utc)).isoformat()))
+
+
+def ratings(connection: sqlite3.Connection) -> dict[str, str]:
+    """Work ID -> the reader's latest verdict."""
+    latest: dict[str, str] = {}
+    for work_id, verdict in connection.execute(
+            "SELECT work_id, verdict FROM suggestion_feedback ORDER BY rated_at, rowid"):
+        latest[work_id] = verdict
+    return latest
 
 
 def ask_refresh(message: str) -> str:
