@@ -264,6 +264,7 @@ class _Library:
     history: list[dict] = field(default_factory=list)              # every suggestion row, newest first
     prompts: list[tuple[str, str]] = field(default_factory=list)   # (date, answer) of refresh questions
     reader_prompts: list[dict] = field(default_factory=list)       # goals and notes, newest first
+    reading_plan: list[dict] = field(default_factory=list)         # to-read papers in suggested order
     cites: dict[str, set[str]] = field(default_factory=dict)       # paper -> library papers it cites
     cited_by: dict[str, set[str]] = field(default_factory=dict)    # paper -> library papers citing it
     profile: dict | None = None
@@ -394,6 +395,9 @@ def _collect_suggestions(connection: sqlite3.Connection, lib: _Library) -> None:
     lib.reader_prompts = list_prompts(connection)
     from .citations import citation_map
     lib.cites, lib.cited_by = citation_map(connection)
+    from .reading_planner import latest_plan
+    plan = latest_plan(connection)
+    lib.reading_plan = plan["plan"] if plan else []
 
 
 def _assign_paths(items: list, folder: str) -> None:
@@ -748,8 +752,22 @@ def _home_note(lib: _Library) -> tuple[dict, str]:
     lines.append("")
     papers = sorted(lib.papers.values(), key=lambda p: p.name.casefold())
     queue = [p for p in papers if p.reading_status == "queued"]
-    lines.append(f"## Reading queue ({len(queue)})")
-    lines += [paper_line(p) for p in queue] or ["- empty"]
+    # The reading planner's order when there is one (papers added since are listed after it).
+    ranked = [step for step in lib.reading_plan if step["paper_id"] in {p.id for p in queue}]
+    later = [p for p in queue if p.id not in {step["paper_id"] for step in ranked}]
+    lines.append(f"## Reading order ({len(queue)})")
+    if ranked:
+        lines.append("*Which paper to read first: papers come after the ones they cite, then by your goal and "
+                     "notes (`plan-reading`).*")
+    for number, step in enumerate(ranked, 1):
+        paper = lib.papers[step["paper_id"]]
+        lines.append(f"{number}. {_wikilink(paper.path, paper.name)}"
+                     + (f" — {inline(step['reason'])}" if step.get("reason") else ""))
+        if step.get("facts"):
+            lines.append(f"    - *{inline('; '.join(step['facts']))}*")
+    lines += [paper_line(p) for p in later]
+    if not queue:
+        lines.append("- empty")
     clusters = sorted(((t, lib.papers_of(t.id)) for t in lib.topics.values() if len(lib.papers_of(t.id)) > 1),
                       key=lambda item: (-len(item[1]), item[0].name.casefold()))
     lines += ["", f"## Shared topics ({len(clusters)})", "*Topics that connect several papers.*"]

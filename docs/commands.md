@@ -13,6 +13,23 @@ Every command, grouped by what you want to do. Paths can be left out once `setti
 
 `init` never replaces an existing `settings.local.toml` without `--force`. The vault folder must already exist (create it in Obsidian first); the paper folders are created if missing.
 
+## Reading order
+
+```powershell
+.\.venv\Scripts\python -m vaurien_atlas.cli plan-reading
+```
+
+This orders the papers in your to-read folder: which to read first, and why. The order appears under **Reading order** in Home.
+- **Facts come from code.** These are citations with the rest of the library ("cites Scheffe 2012 (read)").
+- **The judgement comes from the model.** One small call to Claude Haiku ranks the papers for your goal, notes and CV, with a one-line reason each.
+- **One rule is enforced by code whatever the model says.** A paper comes right after the to-read papers it cites.
+
+The model's answer is checked:
+- unknown or repeated papers are dropped, and missing ones are added;
+- a reason that quotes you must quote a real line.
+
+The order is recomputed automatically after an `update` that changed something, and after a new prompt. When nothing changed, the stored plan is reused for free. A plan costs well under a cent and counts toward the monthly ceiling; `--force` recomputes anyway.
+
 ## Citations between your papers
 
 ```powershell

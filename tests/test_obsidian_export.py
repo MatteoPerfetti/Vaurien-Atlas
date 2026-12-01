@@ -175,7 +175,7 @@ class ObsidianExportTests(unittest.TestCase):
         self.assertIn("PDF not found", note)  # the first paper has no source file
         home = (self.root / "Home.md").read_text(encoding="utf-8")
         self.assertIn("## Shared topics (1)", home)
-        self.assertIn("## Reading queue (1)", home)
+        self.assertIn("## Reading order (1)", home)
 
     def test_canvas_maps_are_valid_and_user_layout_is_kept(self):
         self.add_second_paper()

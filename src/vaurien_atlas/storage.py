@@ -19,15 +19,15 @@ def open_database(path: str | Path) -> sqlite3.Connection:
 
 
 def initialize_database(connection: sqlite3.Connection) -> None:
-    """Create schema version 13 or upgrade an earlier supported database.
+    """Create schema version 14 or upgrade an earlier supported database.
 
     This commits schema initialization or migration.
     """
     # Refuse unknown schemas rather than guessing how to migrate their data.
     version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version == 13:
+    if version == 14:
         return
-    if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
+    if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
         raise ValueError(f"unsupported database schema version: {version}")
     if version == 0 and connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
         raise ValueError("cannot initialize a nonempty unversioned database")
@@ -102,9 +102,14 @@ def _migrate(connection: sqlite3.Connection, version: int) -> None:
             _create_evaluation_schema(connection)
         if version < 13:
             _create_citation_schema(connection)
+        if version < 14:
+            connection.execute("""CREATE TABLE IF NOT EXISTS reading_plans (
+                id TEXT PRIMARY KEY, created_at TEXT NOT NULL, input_hash TEXT NOT NULL, model TEXT NOT NULL,
+                plan_json TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL
+            )""")  # version 14: reading order of the to-read papers (see reading_planner.py)
         if connection.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("migration would leave broken references")
-        connection.execute("PRAGMA user_version = 13")
+        connection.execute("PRAGMA user_version = 14")
 
 
 _AGENT_RUNS_COLUMNS = """(

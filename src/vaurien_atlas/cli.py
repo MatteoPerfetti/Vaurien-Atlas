@@ -78,6 +78,17 @@ def _run_scout(connection, args, max_cost: float | None = None) -> dict:
                      undermind=partial(undermind_search, cli=args.settings.get("claude_cli")))
 
 
+def _plan(connection, args, force: bool = False) -> dict:
+    """Compute the reading order (free when nothing changed), within the monthly ceiling."""
+    from vaurien_atlas.claude_provider import create_client
+    from vaurien_atlas.reading_planner import plan_reading
+    from vaurien_atlas.updater import DEFAULT_MONTHLY_MAX_USD, PLAN_MAX_USD, monthly_spend
+    if monthly_spend(connection) + PLAN_MAX_USD > DEFAULT_MONTHLY_MAX_USD:
+        raise ValueError("monthly ceiling reached: no new reading plan until next month")
+    return plan_reading(connection, create_client, model=getattr(args, "model", None) or CLAUDE_DEFAULT_MODEL,
+                        goals=args.settings.get("goals"), force=force)
+
+
 def _report_scout(report: dict) -> None:
     print(f"{report['suggestions']} suggestions from {report.get('candidates', 0)} checked candidates; "
           f"sources used: {', '.join(report.get('sources_used', [])) or 'none'}; "
@@ -187,6 +198,12 @@ class RefreshPrompter:
         except Exception as exc:  # noqa: BLE001 - logged; the next trigger tries again
             self.connection.rollback()
             print(f"  refresh failed: {_describe_failure(exc)}")
+        try:
+            # A new goal or note can change which to-read paper should come first.
+            print(f"  reading plan: {_plan(self.connection, self.args)['status']}")
+        except Exception as exc:  # noqa: BLE001 - logged; the next update tries again
+            self.connection.rollback()
+            print(f"  reading plan failed: {_describe_failure(exc)}")
 
 
 def _ask(prompt: str, given: str | None) -> str:
@@ -233,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Turn your paper folders into an Obsidian knowledge map, with reading suggestions.",
         epilog="""Commands by purpose (details: docs/commands.md):
   setup        init, status, autostart
-  every day    update, watch, prompts, suggest, export-obsidian
+  every day    update, watch, prompts, suggest, plan-reading, export-obsidian
   your profile profile-build
   library      sync-library, set-status, set-title, relink-pdf, rename-pdfs, link-openalex, link-citations,
                extract-titles
@@ -380,6 +397,10 @@ def main(argv: list[str] | None = None) -> int:
     suggest.add_argument("--candidates-only", action="store_true",
                          help="only list the checked candidates from OpenAlex (free, nothing stored)")
     suggest.add_argument("--max-cost", type=float, help="ceiling in USD for the scout (default 0.08)")
+    planner = sub.add_parser("plan-reading", help="order the to-read papers: which to read first, and why")
+    planner.add_argument("--db")
+    planner.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
+    planner.add_argument("--force", action="store_true", help="recompute even if nothing changed")
     window = sub.add_parser("prompts", help="open the window for your goal and notes (what the scout should know)")
     window.add_argument("--db")
     profile = sub.add_parser("profile-build", help="build your reader profile from the CV set in settings")
@@ -620,6 +641,20 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.command == "suggest":
                 return _suggest(connection, args)
+            if args.command == "plan-reading":
+                from vaurien_atlas.paper_metadata import display_name, get_metadata
+                plan = _plan(connection, args, force=args.force)
+                for step in plan.get("plan", []):
+                    name = display_name(get_metadata(connection, step["paper_id"])) or step["paper_id"][:8]
+                    print(f"{step['position']}. {name}")
+                    if step["reason"]:
+                        print(f"   {step['reason']}")
+                    for fact in step["facts"]:
+                        print(f"   - {fact}")
+                cost = plan.get("cost_usd")
+                print(f"Plan {plan['status']}" + (f"; cost ${cost:.4f}" if cost and plan["status"] == "planned" else "") + ".")
+                _export_after_suggest(connection, args)
+                return 0
             if args.command == "prompts":
                 from vaurien_atlas.prompts_window import open_window
                 open_window(connection, fallback_goal=args.settings.get("goals"))

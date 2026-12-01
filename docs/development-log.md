@@ -158,6 +158,13 @@ The project diary: what was built, decisions, live measurements and known issues
   - Removed: `analyze_paper` and its repair request, `propose_topics`, their four instruction files, and `tools/compare_runs.py`. `analyze-pdf` and `map-topics` always use the agents; `--agent` is still accepted.
   - The removed instructions were part of every analysis cache key. To avoid paying again, analyses made before the change are reused for the same file, model and agent version. Runs made after carry `cache_scheme: 2` and match only their exact key.
 
+- Reading planner (roadmap step 6.3, 2026-12-01):
+  - `reading_planner.py` and `plan-reading`. Schema version 14 adds `reading_plans`.
+  - Facts come from code (citations), the ranking and reasons from one Haiku call, and the rule "read what a paper cites first" is enforced by code (`dependency_order`). The model's answer is validated.
+  - The plan is recomputed in `update` and after prompt changes only when its inputs change.
+  - Home shows "Reading order" instead of the alphabetical queue.
+  - First real plan: 10 papers for $0.0015. Sculley 2015 was placed before Idowu 2024 and Tang 2021, which cite it. Dai 2026 and Qin 2025 come first, building on LoRA and Liang 2026, already read. The off-goal papers (albatross, social influence, killer whales) come last.
+
 ## Decisions
 
 - Build one local Python application; SQLite is the structured source of truth.
@@ -181,7 +188,7 @@ The project diary: what was built, decisions, live measurements and known issues
 2. Tracing: `agent_runs` / `agent_steps` tables recording each turn, tool call, token count and stop reason (done).
 3. Mapper agent: tools to search accepted and proposed topics, read a topic and propose a link; read-only database access except staging proposals. Resolves name collisions with proposed topics (done, live-tested).
 4. Evaluations: scout first (E1 ratings and E2 frozen refreshes done; E3 metrics and LLM judge, then E4 replays, once 20–30 ratings exist); analyst evaluation postponed. See docs/evaluation-plan.md.
-5. Orchestration: deterministic `process-pdf` pipeline (done). Still to do: a literature scout using server-side web search, an orchestrating research-assistant agent that uses the two agents as tools, and an on-demand learning planner.
+5. Orchestration: deterministic `process-pdf` pipeline (done), reading scout (done), learning planner as a reading order (done). Still to do: an orchestrating research-assistant agent that uses the other agents as tools.
 
 See [agent-architecture.md](agent-architecture.md) for the design and the reasons behind it.
 
@@ -196,7 +203,7 @@ State on 2026-12-01, by roadmap step ([roadmap.md](roadmap.md)):
 6. New agents:
    - the reading scout is done;
    - the research assistant (questions over the library) is open;
-   - the learning planner (reading order) is open.
+   - the learning planner (reading order) is done.
 2b. OpenAlex gaps (own topics where OpenAlex is too broad): open. The user prefers automatic rather than manual steps.
 
 ## Known issues

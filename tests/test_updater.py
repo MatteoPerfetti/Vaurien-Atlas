@@ -17,6 +17,11 @@ except ImportError:  # when run as tests.test_updater
     from tests.test_pipeline import analysis, fake_openalex, fake_pypdf, metadata_turn
 
 
+def plan_turn():
+    """The reading planner's answer (an empty ranking: the code then keeps the citation order)."""
+    return turn("end_turn", [types.SimpleNamespace(type="text", text=json.dumps({"order": []}))])
+
+
 def paper_turns():
     """One paper's model calls: the title, then an accepted analysis."""
     return [metadata_turn(), turn("tool_use", [tool_use("submit_analysis", analysis(2), "a")])]
@@ -47,10 +52,11 @@ class UpdaterTests(unittest.TestCase):
                               log=lambda message: None, **options)
 
     def test_new_papers_are_analysed_once_and_never_again(self):
-        report = self.update(paper_turns() + paper_turns())
+        report = self.update(paper_turns() + paper_turns() + [plan_turn()])
         self.assertEqual([p["stopped_at"] for p in report["processed"]], ["done", "done"])
+        self.assertEqual(report["reading_plan"], "planned")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_runs WHERE status='completed'").fetchone()[0], 2)
-        # Nothing new: no paper is processed and no model client is even created.
+        # Nothing new: no paper is processed, the plan is unchanged, and no model client is even created.
         again = self.update([])
         self.assertEqual((again["processed"], len(self.clients)), ([], 1))
         # Moving a file to the read folder only changes its status, for free.

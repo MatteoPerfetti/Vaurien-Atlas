@@ -46,6 +46,7 @@ DEFAULT_UPDATE_MAX_USD = 1.0
 DEFAULT_MONTHLY_MAX_USD = 3.0
 MAX_CONSECUTIVE_FAILURES = 3
 MAX_FAILED_ATTEMPTS = 3
+PLAN_MAX_USD = 0.01  # a reading plan is one small call; this is only the ceiling check
 # Same bound as run_analysis: about 50-70K tokens, below Haiku's higher-priced long-prompt tier.
 MAX_INPUT_CHARS = 200_000
 
@@ -65,7 +66,9 @@ def monthly_spend(connection: sqlite3.Connection, now: datetime | None = None) -
                                 (f"{month}%",)).fetchone()[0]
     profiles = connection.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM profiles WHERE created_at LIKE ?",
                                   (f"{month}%",)).fetchone()[0]
-    return agents + profiles
+    plans = connection.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM reading_plans WHERE created_at LIKE ?",
+                               (f"{month}%",)).fetchone()[0]
+    return agents + profiles + plans
 
 
 def plan_update(connection: sqlite3.Connection, folders: dict[str, Path]) -> list[dict[str, Any]]:
@@ -169,6 +172,16 @@ def run_update(connection: sqlite3.Connection, *, read_folder: str, queued_folde
     except OpenAlexError as exc:
         log(f"OpenAlex unavailable: {exc}")
     sync_library(connection, read_folder=read_folder, queued_folder=queued_folder)
+    # Reading order of the to-read papers: recomputed only when its inputs changed (else free).
+    if analyze and monthly_spend(connection) + PLAN_MAX_USD <= max_monthly_usd:
+        from .claude_provider import ClaudeClient
+        from .reading_planner import plan_reading
+        try:
+            plan = plan_reading(connection, lambda: ClaudeClient(shared_client()), model=model, goals=goals)
+            report["reading_plan"] = plan["status"]
+        except Exception as exc:  # noqa: BLE001 - a plan is a convenience; it never blocks the update
+            connection.rollback()
+            log(f"Reading plan not updated: {type(exc).__name__}")
     if vault:
         from .obsidian_export import export_vault
         exported = export_vault(connection, vault, include_proposed=True, goals=goals)

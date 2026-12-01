@@ -16,6 +16,7 @@ You keep two folders of PDFs, one for papers you have read and one for papers to
    - its own OpenAlex searches.
 
    Every reason it gives must quote the paper's abstract, and your goal, notes or CV where it relies on them. Suggestions appear in red, and you can rate them.
+5. **Orders your reading queue.** Papers come after the ones they cite, then by your goals, each with a one-line reason.
 
 Everything personal stays on your computer and out of git: the database, your vault, your CV and your goals.
 
