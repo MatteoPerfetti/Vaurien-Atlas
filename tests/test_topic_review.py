@@ -65,4 +65,4 @@ class TopicReviewTests(unittest.TestCase):
         conn.commit()
         initialize_database(conn)
         self.assertEqual(conn.execute("SELECT review_status FROM topics WHERE id=?", (topic_id,)).fetchone()[0], "proposed")
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)

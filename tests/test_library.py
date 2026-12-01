@@ -106,9 +106,25 @@ class LibraryTests(unittest.TestCase):
         data = json.loads(graph.read_text())
         self.assertEqual(data["repelStrength"], 10)
         self.assertEqual([g["query"] for g in data["colorGroups"]],
-                         ["path:Daily", "tag:#vaurien/read", "tag:#vaurien/to-read", "tag:#vaurien/topic"])
+                         ["path:Daily", "tag:#vaurien/read", "tag:#vaurien/to-read", "tag:#vaurien/topic",
+                          "tag:#vaurien/suggested"])
         self.assertTrue((vault / ".obsidian" / "graph.json.vaurien-backup").exists())
         self.assertFalse(apply_graph_colors(vault))  # idempotent
+
+    def test_graph_colors_reach_bookmarked_graph_views(self):
+        # A bookmarked graph view stores its own colour groups; it must turn suggestions red too.
+        vault = Path(self.directory.name) / "vault"
+        (vault / ".obsidian").mkdir(parents=True)
+        marks = vault / ".obsidian" / "bookmarks.json"
+        marks.write_text(json.dumps({"items": [
+            {"type": "graph", "title": "Papers", "options": {"search": "tag:#vaurien/paper", "colorGroups": [
+                {"query": "tag:#vaurien/read", "color": {"a": 1, "rgb": 1}}]}},
+            {"type": "file", "path": "Home.md"}]}))
+        self.assertTrue(apply_graph_colors(vault))
+        items = json.loads(marks.read_text())["items"]
+        self.assertIn("tag:#vaurien/suggested", [g["query"] for g in items[0]["options"]["colorGroups"]])
+        self.assertEqual(items[0]["options"]["search"], "tag:#vaurien/paper")  # the view itself is untouched
+        self.assertEqual(items[1], {"type": "file", "path": "Home.md"})
 
     def test_settings_resolve_relative_paths_and_ignore_placeholders(self):
         settings = Path(self.directory.name) / "settings.local.toml"
@@ -116,6 +132,11 @@ class LibraryTests(unittest.TestCase):
         loaded = load_settings(settings)
         self.assertEqual(loaded["database"], str((settings.parent / "data/a.sqlite3").resolve()))
         self.assertNotIn("export_vault", loaded)
+        settings.write_text('[profile]\ncv = "cv.pdf"\nredact_names = ["Ada"]\n'
+                            'goals = """Become an\n  energy data scientist"""\n')
+        loaded = load_settings(settings)
+        self.assertEqual((loaded["redact_names"], loaded["goals"]), (["Ada"], "Become an energy data scientist"))
+        self.assertEqual(loaded["cv"], str((settings.parent / "cv.pdf").resolve()))
 
 
 if __name__ == "__main__":

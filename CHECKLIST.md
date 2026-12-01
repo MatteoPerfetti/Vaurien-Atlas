@@ -106,6 +106,30 @@
   - The user saw old mapper topics in the graph after they had been removed from the vault. Obsidian's stale cache was the cause; Settings → General → Rebuild vault cache.
   - Noted for step 2b, left as is by the user's choice (no manual steps): OpenAlex files "Advanced Bandit Algorithms Research" under Social Sciences › Decision Sciences, so the SafeOpt papers are not connected to Artificial Intelligence. Their AI topics score 0.000–0.035.
 
+- Reading suggestions and reader profile (2026-12-01):
+  - Schema version 10 adds `suggestion_runs`, `suggestions` (every suggestion forever), `scout_prompts` and `profiles`, and allows `agent_runs.kind = scout`. The migration rebuilds `agent_runs` with foreign keys off, then checks references; on the real database all 38 runs and 133 steps were kept.
+  - Candidates (`suggestions.py`, free): works cited by or citing the library on OpenAlex, kept only with two or more ties (or one for a top-1% work), a quality type, not retracted, an abstract, and above-median field-normalised citations. First real run: 1,696 works considered, 71 passed, in 96 requests (about a minute). The top ones were sensible foundations, for example Chronos (cited by 6 library papers), Temporal Fusion Transformers, DeepAR, Rasmussen's GP book, "SGD as Approximate Bayesian Inference" and safe Bayesian optimisation.
+  - Scout agent (`scout_agent.py`, Haiku): chooses 5–10 suggestions through `submit_suggestions`, which checks ties, abstract quotes, profile quotes and kind against reading status.
+  - Profile (`profile.py`): CV read locally, personal data removed, one model call, and only items whose quote is found in the CV are kept.
+  - Vault: red suggestions (graph group plus bookmarked views), the Read next section, the Suggestion history and My profile notes, and red cards on the paper map. Past suggestions keep their notes, retagged so they leave the graph views.
+  - Watcher: every 7 days (changed from 15 at the user's request, to keep up with weekly reading) a Windows dialog (Yes / No = keep / Cancel = tomorrow). It is not asked until goals are set, and settings are re-read every round.
+  - Goals were given by the user, and the first live refresh (goals only) made 9 suggestions for $0.0073.
+
+- Prompts window, Undermind and every source in each suggestion (2026-12-01):
+  - Profile built by the user from the redacted CV: 4 background, 8 skills and 6 experience items, none dropped, $0.003. A rule now also removes third parties' names after "Supervisor", "Relatore" and similar labels; it was found in the dry run.
+  - Schema version 11:
+    - `reader_prompts` (goal versions and notes, switched off rather than deleted);
+    - `suggestions.sources_json` and `basis_kind`, and the kind `explore`;
+    - `scout_prompts.answer = prompt`.
+  - Prompts window (tkinter) with a desktop shortcut. A new or changed prompt refreshes the suggestions after two quiet minutes, without asking.
+  - Undermind (`undermind.py`): headless Claude Code with only Undermind's read-only search tools. Titles are confirmed on OpenAlex and quality-checked. It was verified live before building.
+  - Scout v2: a `search_works` tool (OpenAlex, at most 4 per run). An untied work must quote the goal, a note or the profile; `explore` must quote the goal or a note.
+  - First full live run:
+    - Undermind found 8 works; 7 were confirmed on OpenAlex and 2 passed the checks.
+    - The scout ran 3 searches of its own, and 2 lists were rejected and fixed.
+    - 7 suggestions were made from all three sources, for $0.0147.
+    - Several were at the AI-for-science and cleantech intersection, for example Bayesian optimisation for self-driving materials labs and for polymer electrolytes.
+
 ## Decisions
 
 - Build one local Python application; SQLite is the structured source of truth.

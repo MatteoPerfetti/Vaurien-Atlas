@@ -220,6 +220,59 @@ Topics come from [OpenAlex](https://openalex.org), an open catalogue of scholarl
 
 The topic mapper agent now runs only with `process-pdf --with-mapper`. It is kept for a later step: proposing extra topics where OpenAlex is too broad. `review-decide --reject-all-proposed` archives pending proposals; they stay in the database as rejected.
 
+### Reading suggestions and your profile
+
+```powershell
+# Free: list the checked candidates around your library (nothing is stored)
+.\.venv\Scripts\python -m vaurien_atlas.cli suggest --candidates-only
+# Show the CV text that would be sent, with personal data removed; sends nothing
+.\.venv\Scripts\python -m vaurien_atlas.cli profile-build --dry-run
+# Build the profile (one small model call; rebuilt only when the CV file changes)
+.\.venv\Scripts\python -m vaurien_atlas.cli profile-build
+# Refresh the suggestions now (about $0.01-0.02); the watcher normally asks you every week
+.\.venv\Scripts\python -m vaurien_atlas.cli suggest
+```
+
+### Your prompts window
+
+A desktop shortcut, **Vaurien Atlas - My prompts**, opens a small window (`python -m vaurien_atlas.cli prompts`):
+- **What I want to do**: your goal. Saving a changed goal keeps the earlier versions.
+- **Add a note**: any free prompt, such as a theme you liked or a question. Every note in use feeds the next searches.
+- **All prompts**: everything you have written, newest first. A note can be switched off and on again, never deleted.
+
+A change refreshes the suggestions automatically about two minutes later, while the watcher runs, so several notes written in a row lead to one refresh. The vault note **My prompts** shows the same list.
+
+Every suggestion draws on all the sources:
+1. **Library citations (OpenAlex, free, deterministic).** These are the works your papers cite and the works that cite them. Each needs ties to at least two of your papers, or one if it is in the top 1% of its field and year. It must also be an article, preprint, review, book or chapter, not retracted, with an abstract, and above the median of citations for its field and year. OpenAlex's generic "related works" are not used.
+2. **Undermind.** It searches your goal and your newest notes. Undermind is connected to your Claude account, not to this program, so the program runs Claude Code headless (`claude -p`) with only Undermind's read-only search tools allowed. Every title it returns is confirmed on OpenAlex and passes the same quality checks, except the citation tie. If Claude Code is missing or fails, the refresh goes on without it.
+3. **The scout's own searches.** The scout agent (Haiku) can call `search_works` on OpenAlex, at most 4 times, for themes in your prompts that the candidates do not cover.
+4. **The choice.** The scout picks 5–10 works using the library, your goal, your notes and your CV profile. It can only finish through a checking tool:
+   - from_papers must be library papers really tied to the work;
+   - a work without a tie needs a passage quoted from your goal, a note or the profile;
+   - it must quote the work's abstract;
+   - its kind must fit: *deepen* starts from a paper you have read, *prepare* from one still to read, *fill a gap* needs a profile line, *explore* needs your goal or a note.
+
+   Rejected lists come back with every problem. Each suggestion records which sources found it and what motivated it (goal, a dated note or the CV), and the vault shows both. Scout runs are traced and count toward the monthly ceiling. The headless Undermind session uses your Claude login, and its cost is only logged.
+
+In Obsidian:
+- Active suggestions are **red** in the graph and on the paper map, and listed under **Read next** in Home.
+- After 30 days they leave the map. "No, keep them" on the refresh question extends them.
+- Their notes and the **Suggestion history** note keep every suggestion ever made, with its outcome: on the map, expired, or in your library once you add the PDF.
+- **My profile** shows exactly what the scout is told.
+
+Every week the watcher asks with a Windows dialog whether to refresh:
+- **Yes** refreshes.
+- **No** keeps the current suggestions for another week.
+- **Cancel** asks again tomorrow.
+
+It asks only after you have written your goals in `settings.local.toml`.
+
+The profile comes from the CV set under `[profile]` in `settings.local.toml`:
+- The CV is read locally.
+- Before the single model call, e-mail addresses, phone numbers, links, tax codes, birth dates, street addresses and the words in `redact_names` are removed.
+- Every profile item must quote the redacted CV and is dropped otherwise.
+- The goals are your own words and are used as written.
+
 ### Titles and readable file names
 
 ```powershell
@@ -253,11 +306,11 @@ Copy [settings.example.toml](settings.example.toml) to `settings.local.toml`, wh
 # Readable review, then several decisions at once (short IDs from the listing)
 .\.venv\Scripts\python -m vaurien_atlas.cli review-list
 .\.venv\Scripts\python -m vaurien_atlas.cli review-decide --accept 8b298121,1c2d3e4f --reject 5a6b7c8d --with-links
-# Colour the Obsidian graph: purple read, orange to read, blue topics (close Obsidian first)
+# Colour the Obsidian graph: purple read, orange to read, blue topics, red suggested (close Obsidian first)
 .\.venv\Scripts\python -m vaurien_atlas.cli export-obsidian --include-proposed --graph-colors
 ```
 
-`sync-library` recognises papers by content, so a file moved from the to-read folder to the read folder, or renamed, is still the same paper; its new path is recorded and the paper becomes read. `reading` and `deferred`, set by hand, are kept while a file stays in the to-read folder. An edited file whose new content matches a copy already imported is reattached to that paper automatically. Files not yet in the library, or edited files with no match, are only reported. `--with-links` applies a topic's decision to its proposed links. `review-list --json` prints the raw records. `--graph-colors` edits `.obsidian/graph.json`: it keeps all other settings and colour groups, saves a backup next to the file, and adds three groups based on the tags `vaurien/read`, `vaurien/to-read` and `vaurien/topic` that the export writes into each note.
+`sync-library` recognises papers by content, so a file moved from the to-read folder to the read folder, or renamed, is still the same paper; its new path is recorded and the paper becomes read. `reading` and `deferred`, set by hand, are kept while a file stays in the to-read folder. An edited file whose new content matches a copy already imported is reattached to that paper automatically. Files not yet in the library, or edited files with no match, are only reported. `--with-links` applies a topic's decision to its proposed links. `review-list --json` prints the raw records. `--graph-colors` edits `.obsidian/graph.json`: it keeps all other settings and colour groups, saves a backup next to the file, and adds four groups based on the tags `vaurien/read`, `vaurien/to-read`, `vaurien/topic` and `vaurien/suggested` that the export writes into each note. Bookmarked graph views keep their own copy of the colours, so they are updated too (with a backup of `bookmarks.json`).
 
 ## Personal data
 

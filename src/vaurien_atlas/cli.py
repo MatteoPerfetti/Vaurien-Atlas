@@ -86,6 +86,140 @@ def redirect_output_to_log(path: Path) -> None:
     sys.stdout = sys.stderr = stream
 
 
+def _export_after_suggest(connection, args) -> None:
+    """Refresh the vault after suggestions change, if one is configured."""
+    vault = args.settings.get("export_vault")
+    if vault:
+        from vaurien_atlas.obsidian_export import export_vault
+        export_vault(connection, vault, include_proposed=True, goals=args.settings.get("goals"))
+
+
+def _run_scout(connection, args, max_cost: float | None = None) -> dict:
+    """One paid refresh, within the monthly ceiling shared with the analyst."""
+    from vaurien_atlas.claude_provider import create_anthropic
+    from vaurien_atlas.scout_agent import DEFAULT_MAX_COST_USD, run_scout
+    from vaurien_atlas.updater import DEFAULT_MONTHLY_MAX_USD, monthly_spend
+    budget = max_cost or DEFAULT_MAX_COST_USD
+    if monthly_spend(connection) + budget > DEFAULT_MONTHLY_MAX_USD:
+        raise ValueError("monthly ceiling reached: no refresh until next month")
+    from functools import partial
+    from vaurien_atlas.undermind import search as undermind_search
+    return run_scout(connection, create_anthropic(), model=getattr(args, "model", None) or CLAUDE_DEFAULT_MODEL,
+                     goals=args.settings.get("goals"), max_cost_usd=budget, log=print,
+                     undermind=partial(undermind_search, cli=args.settings.get("claude_cli")))
+
+
+def _report_scout(report: dict) -> None:
+    print(f"{report['suggestions']} suggestions from {report.get('candidates', 0)} checked candidates; "
+          f"sources used: {', '.join(report.get('sources_used', [])) or 'none'}; "
+          f"scout searches {report.get('searches', 0)}, turns {report.get('turns', 0)}, "
+          f"rejected submissions {report.get('rejected_submissions', 0)}, cost ${report.get('cost_usd') or 0:.4f}.")
+
+
+def _suggest(connection, args) -> int:
+    if args.candidates_only:
+        from vaurien_atlas.paper_metadata import get_metadata
+        from vaurien_atlas.suggestions import find_candidates
+        found = find_candidates(connection)
+        print(f"{found['considered']} works around the library; {found['passed']} pass the checks; "
+              f"dropped: {found['dropped']}")
+        for c in found["candidates"]:
+            ties = [(get_metadata(connection, p) or {}).get("first_author") or p[:8]
+                    for p in c["cited_by_library"] + c["cites_library"]]
+            print(f"  {c['score']:.2f}  {c['first_author'] or '?'} {c['year']} - {c['title'][:80]}  "
+                  f"[{', '.join(ties)}]")
+        return 0
+    from vaurien_atlas.suggestions import record_answer
+    report = _run_scout(connection, args, args.max_cost)
+    record_answer(connection, "refresh")
+    _export_after_suggest(connection, args)
+    _report_scout(report)
+    return 0
+
+
+def _profile_build(connection, args) -> int:
+    from vaurien_atlas.profile import build_profile, read_cv, redact
+    cv = args.settings.get("cv")
+    if not cv:
+        raise ValueError("set cv under [profile] in settings.local.toml")
+    if args.dry_run:
+        text, _ = read_cv(cv)
+        redacted, count = redact(text, args.settings.get("redact_names", []))
+        print(redacted)
+        print(f"\n--- {count} pieces of personal data removed; nothing was sent.")
+        return 0
+    from vaurien_atlas.claude_provider import create_client
+    result = build_profile(connection, create_client, cv_path=cv, names=args.settings.get("redact_names", []),
+                           model=args.model or CLAUDE_DEFAULT_MODEL, force=args.force)
+    profile = result["profile"]
+    print(f"Profile {result['status']}: {len(profile['background'])} background, {len(profile['skills'])} skills, "
+          f"{len(profile['experience'])} experience items; {result['dropped_items']} unsupported items dropped; "
+          f"{result['redactions']} pieces of personal data removed"
+          + (f"; cost ${result['cost_usd']:.4f}" if result.get("cost_usd") else "") + ".")
+    _export_after_suggest(connection, args)
+    return 0
+
+
+class RefreshPrompter:
+    """Refresh the suggestions when asked to, without blocking the watcher.
+
+    Two triggers:
+    - a new or changed prompt (goal or note) in the prompts window: refreshed
+      automatically once prompts have been quiet for a couple of minutes,
+      because writing the prompt was the request;
+    - every REFRESH_DAYS: a dialog asks first. It runs in its own thread; the
+      watcher's next tick reads the answer and acts on it (the database
+      connection is only used from the watcher's thread).
+    """
+
+    def __init__(self, connection, args, update_vault):
+        self.connection, self.args, self.update_vault = connection, args, update_vault
+        self.thread = None
+        self.answer = None
+
+    def tick(self) -> None:
+        import threading
+        from vaurien_atlas.settings import load_settings
+        from vaurien_atlas.suggestions import ask_refresh, prompt_message, record_answer, refresh_due
+        # Re-read settings each round (a small file), so new goals apply without restarting the watcher.
+        try:
+            self.args.settings = load_settings()
+        except (OSError, ValueError):
+            pass  # keep the last good settings
+        if self.thread is not None:
+            if self.thread.is_alive():
+                return
+            answer, self.thread = self.answer, None
+            record_answer(self.connection, answer)
+            print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] suggestion refresh answer: {answer}")
+            if answer == "refresh":
+                self.refresh()
+            self.update_vault()
+            return
+        from vaurien_atlas.prompts import current_goal, prompt_refresh_due
+        if prompt_refresh_due(self.connection):
+            print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] new prompt: refreshing suggestions")
+            record_answer(self.connection, "prompt")
+            self.refresh()
+            self.update_vault()
+            return
+        # The goal steers every suggestion, so nothing is asked before it is written.
+        if current_goal(self.connection, self.args.settings.get("goals")) and refresh_due(self.connection):
+            message = prompt_message(self.connection)
+
+            def ask():
+                self.answer = ask_refresh(message)
+            self.thread = threading.Thread(target=ask, daemon=True)
+            self.thread.start()
+
+    def refresh(self) -> None:
+        try:
+            _report_scout(_run_scout(self.connection, self.args))
+        except Exception as exc:  # noqa: BLE001 - logged; the next trigger tries again
+            self.connection.rollback()
+            print(f"  refresh failed: {_describe_failure(exc)}")
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse a manual import or analysis command and report its result."""
     # Define arguments for each operation; neither command watches folders.
@@ -227,7 +361,22 @@ def main(argv: list[str] | None = None) -> int:
                         help="also export unreviewed proposals, clearly marked")
     export.add_argument("--dry-run", action="store_true", help="report what would change without writing")
     export.add_argument("--graph-colors", action="store_true",
-                        help="also colour the graph (read, to read, topics) in .obsidian/graph.json; close Obsidian first")
+                        help="also colour the graph (read, to read, topics, suggested) in .obsidian/graph.json "
+                             "and graph bookmarks; close Obsidian first")
+    suggest = sub.add_parser("suggest", help="find papers to read next (OpenAlex, then the scout agent)")
+    suggest.add_argument("--db")
+    suggest.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
+    suggest.add_argument("--candidates-only", action="store_true",
+                         help="only list the checked candidates from OpenAlex (free, nothing stored)")
+    suggest.add_argument("--max-cost", type=float, help="ceiling in USD for the scout (default 0.08)")
+    window = sub.add_parser("prompts", help="open the window for your goal and notes (what the scout should know)")
+    window.add_argument("--db")
+    profile = sub.add_parser("profile-build", help="build your reader profile from the CV set in settings")
+    profile.add_argument("--db")
+    profile.add_argument("--model", help=f"Claude model (default: {CLAUDE_DEFAULT_MODEL})")
+    profile.add_argument("--dry-run", action="store_true",
+                         help="print the redacted CV text that would be sent, and send nothing")
+    profile.add_argument("--force", action="store_true", help="rebuild even if the CV has not changed")
     trace = sub.add_parser("agent-trace", help="show what an agent did, turn by turn (local only)")
     trace.add_argument("--db")
     trace.add_argument("--run", required=True, help="agent run UUID, or the analysis run it produced or mapped")
@@ -306,7 +455,8 @@ def main(argv: list[str] | None = None) -> int:
                                         analyze=not args.no_analysis,
                                         max_update_usd=args.max_cost or DEFAULT_UPDATE_MAX_USD,
                                         max_monthly_usd=args.monthly_max or DEFAULT_MONTHLY_MAX_USD,
-                                        vault=args.settings.get("export_vault"))
+                                        vault=args.settings.get("export_vault"),
+                                        goals=args.settings.get("goals"))
                     for entry in report["processed"]:
                         outcome = (entry["reason"] if entry["stopped_at"] != "done"
                                    else "no analysis (paused or disabled)" if entry["reason"] == "analysis skipped on request"
@@ -336,8 +486,10 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"Update failed: {_describe_failure(exc)}")
                 print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] watching {read} and {queued} "
                       f"every {args.interval:g}s. Press Ctrl+C to stop.")
+                prompter = RefreshPrompter(connection, args, update_vault=lambda: _export_after_suggest(
+                    connection, args))
                 try:
-                    watch(timed_update, [Path(read), Path(queued)], interval=args.interval)
+                    watch(timed_update, [Path(read), Path(queued)], interval=args.interval, tick=prompter.tick)
                 except KeyboardInterrupt:
                     print("Stopped watching.")
                 return 0
@@ -414,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "export-obsidian":
                 from vaurien_atlas.obsidian_export import export_vault
                 report = export_vault(connection, args.vault, include_proposed=args.include_proposed,
-                                      dry_run=args.dry_run)
+                                      dry_run=args.dry_run, goals=args.settings.get("goals"))
                 prefix = "Would" if report.dry_run else "Did"
                 print(f"{prefix} create {len(report.created)}, update {len(report.updated)}, remove "
                       f"{len(report.removed)}; unchanged {len(report.unchanged)}.")
@@ -431,6 +583,14 @@ def main(argv: list[str] | None = None) -> int:
                     print("Graph colours " + ("added (backup: .obsidian/graph.json.vaurien-backup)."
                                               if changed else "already set."))
                 return 0
+            if args.command == "suggest":
+                return _suggest(connection, args)
+            if args.command == "prompts":
+                from vaurien_atlas.prompts_window import open_window
+                open_window(connection, fallback_goal=args.settings.get("goals"))
+                return 0
+            if args.command == "profile-build":
+                return _profile_build(connection, args)
             if args.command == "agent-trace":
                 from vaurien_atlas.tracing import format_trace, load_trace
                 found = load_trace(connection, args.run)

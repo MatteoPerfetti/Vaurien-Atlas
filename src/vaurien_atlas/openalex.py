@@ -62,21 +62,28 @@ class OpenAlexError(ValueError):
     """A request failed; the message holds only a status or a fixed label."""
 
 
-def http_get(url: str) -> dict | None:
-    """GET a JSON document; None for 404 (not found), OpenAlexError otherwise."""
+def http_get(url: str, attempts: int = 2) -> dict | None:
+    """GET a JSON document; None for 404 (not found), OpenAlexError otherwise.
+
+    A timeout or dropped connection is retried once; rate limits and server
+    errors are reported, not retried in a loop.
+    """
     key = os.environ.get("OPENALEX_API_KEY")
     if key:
         url += ("&" if "?" in url else "?") + "api_key=" + urllib.parse.quote(key)
     request = urllib.request.Request(url, headers={"User-Agent": "vaurien-atlas"})
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return None
-        raise OpenAlexError(f"OpenAlex HTTP {exc.code}") from exc
-    except urllib.error.URLError as exc:
-        raise OpenAlexError("could not reach OpenAlex") from exc
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise OpenAlexError(f"OpenAlex HTTP {exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if attempt + 1 == attempts:
+                raise OpenAlexError("could not reach OpenAlex") from exc
+    return None
 
 
 def _short(openalex_url: str) -> str:

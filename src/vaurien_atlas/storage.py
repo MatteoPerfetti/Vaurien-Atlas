@@ -19,21 +19,33 @@ def open_database(path: str | Path) -> sqlite3.Connection:
 
 
 def initialize_database(connection: sqlite3.Connection) -> None:
-    """Create schema version 9 or upgrade an earlier supported database.
+    """Create schema version 11 or upgrade an earlier supported database.
 
     This commits schema initialization or migration.
     """
     # Refuse unknown schemas rather than guessing how to migrate their data.
     version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version == 9:
+    if version == 11:
         return
-    if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
+    if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
         raise ValueError(f"unsupported database schema version: {version}")
     if version == 0 and connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
         raise ValueError("cannot initialize a nonempty unversioned database")
     if connection.in_transaction:
         raise ValueError("initialize with no pending transaction")
-    # Run schema creation and upgrades together, rolling back on failure.
+    # Rebuilding a table that other tables reference (agent_runs, for v10) needs foreign
+    # key enforcement off; SQLite only allows switching it outside a transaction. The
+    # result is checked with foreign_key_check before committing.
+    enforced = connection.execute("PRAGMA foreign_keys").fetchone()[0]
+    connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        _migrate(connection, version)
+    finally:
+        connection.execute(f"PRAGMA foreign_keys = {'ON' if enforced else 'OFF'}")
+
+
+def _migrate(connection: sqlite3.Connection, version: int) -> None:
+    """Create or upgrade the schema in one transaction, rolling back on failure."""
     with connection:
         connection.execute("BEGIN")
         # Each schema version adds tables required by a later workflow.
@@ -82,7 +94,124 @@ def initialize_database(connection: sqlite3.Connection) -> None:
             _create_metadata_schema(connection)
         if version < 9:
             _create_openalex_schema(connection, rebuild_metadata=version == 8)
-        connection.execute("PRAGMA user_version = 9")
+        if version < 10:
+            _create_suggestion_schema(connection, rebuild_agent_runs=True)
+        if version < 11:
+            _create_prompt_schema(connection)
+        if connection.execute("PRAGMA foreign_key_check").fetchone():
+            raise ValueError("migration would leave broken references")
+        connection.execute("PRAGMA user_version = 11")
+
+
+_AGENT_RUNS_COLUMNS = """(
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('analyst', 'mapper', 'scout')),
+    paper_id TEXT REFERENCES papers(id), analysis_run_id TEXT,
+    model TEXT NOT NULL, instruction_version TEXT, status TEXT NOT NULL,
+    started_at TEXT NOT NULL, finished_at TEXT, duration_seconds REAL, turns INTEGER,
+    input_tokens INTEGER, output_tokens INTEGER,
+    cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
+    cost_usd REAL, error TEXT
+)"""
+
+
+def _create_prompt_schema(connection: sqlite3.Connection) -> None:
+    """The reader's own prompts, and where each suggestion came from (schema version 11).
+
+    - `reader_prompts`: the goal ("what I want to do", one active version at a
+      time, older versions kept) and free notes ("I loved this theme"),
+      written in the prompts window. Nothing is deleted: a note can only be
+      switched off, so the full list of prompts stays visible.
+    - `suggestions` gains `sources_json` (which searches found the work:
+      library citations, the scout's OpenAlex searches, Undermind) and
+      `basis_kind` (what motivated it: goal, note or CV profile), and the kind
+      "explore" for suggestions that open a theme from the reader's prompts.
+    - `scout_prompts.answer` may be "prompt": a refresh started by a new prompt
+      rather than by the weekly question.
+    Both tables are rebuilt because SQLite cannot alter a CHECK constraint;
+    nothing references them, so their rows are simply copied.
+    """
+    connection.execute("""CREATE TABLE reader_prompts (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('goal', 'note')),
+        text TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        active INTEGER NOT NULL CHECK (active IN (0, 1))
+    )""")
+    connection.execute("ALTER TABLE suggestions RENAME TO suggestions_v10")
+    connection.execute("DROP INDEX IF EXISTS suggestions_work_idx")
+    connection.execute(_SUGGESTIONS_TABLE)
+    connection.execute("""INSERT INTO suggestions (run_id, work_id, title, first_author, year, doi, oa_url, venue,
+        kind, reason, abstract_quote, profile_basis, from_papers_json, ties_json, score, suggested_at, expires_at,
+        sources_json, basis_kind)
+        SELECT run_id, work_id, title, first_author, year, doi, oa_url, venue, kind, reason, abstract_quote,
+        profile_basis, from_papers_json, ties_json, score, suggested_at, expires_at, '["library"]',
+        CASE WHEN profile_basis LIKE '%' THEN 'goal' END FROM suggestions_v10""")
+    connection.execute("DROP TABLE suggestions_v10")
+    connection.execute("CREATE INDEX suggestions_work_idx ON suggestions(work_id)")
+    connection.execute("ALTER TABLE scout_prompts RENAME TO scout_prompts_v10")
+    connection.execute("""CREATE TABLE scout_prompts (
+        asked_at TEXT NOT NULL, answer TEXT NOT NULL CHECK (answer IN ('refresh', 'keep', 'later', 'prompt'))
+    )""")
+    connection.execute("INSERT INTO scout_prompts SELECT * FROM scout_prompts_v10")
+    connection.execute("DROP TABLE scout_prompts_v10")
+
+
+_SUGGESTIONS_TABLE = """CREATE TABLE suggestions (
+    run_id TEXT NOT NULL REFERENCES suggestion_runs(id), work_id TEXT NOT NULL,
+    title TEXT NOT NULL, first_author TEXT, year INTEGER, doi TEXT, oa_url TEXT, venue TEXT,
+    kind TEXT NOT NULL CHECK (kind IN ('deepen', 'prepare', 'fill_gap', 'explore')),
+    reason TEXT NOT NULL, abstract_quote TEXT NOT NULL, profile_basis TEXT,
+    from_papers_json TEXT NOT NULL, ties_json TEXT NOT NULL, score REAL,
+    suggested_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+    sources_json TEXT NOT NULL DEFAULT '["library"]',
+    basis_kind TEXT CHECK (basis_kind IN ('goal', 'note', 'profile')),
+    PRIMARY KEY (run_id, work_id)
+)"""
+
+
+def _create_suggestion_schema(connection: sqlite3.Connection, rebuild_agent_runs: bool) -> None:
+    """Tables for the reading scout and the reader's profile (schema version 10).
+
+    - `suggestion_runs`: one row per refresh, with how many works were considered.
+    - `suggestions`: every suggestion ever made, one row per work per refresh, so
+      the full history survives after a suggestion leaves the vault map. A work
+      suggested again in a later refresh gets a new row.
+    - `scout_prompts`: the answers to "refresh the suggestions?" (refresh, keep
+      the current ones, ask later), which pace the next question.
+    - `profiles`: the reader profile built from the CV (personal data removed
+      before the model call), one row per CV version, with only verified items.
+    - `agent_runs.kind` may now be 'scout'. SQLite cannot alter a CHECK
+      constraint, so the table is copied into a new one (foreign keys to it are
+      kept by name; see initialize_database).
+    """
+    if rebuild_agent_runs:
+        connection.execute("CREATE TABLE agent_runs_v10 " + _AGENT_RUNS_COLUMNS)
+        connection.execute("INSERT INTO agent_runs_v10 SELECT * FROM agent_runs")
+        connection.execute("DROP TABLE agent_runs")
+        connection.execute("ALTER TABLE agent_runs_v10 RENAME TO agent_runs")
+        connection.execute("CREATE INDEX agent_runs_analysis_idx ON agent_runs(analysis_run_id)")
+    connection.execute("""CREATE TABLE suggestion_runs (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL CHECK (source IN ('openalex', 'undermind')),
+        started_at TEXT NOT NULL, finished_at TEXT,
+        status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed')),
+        considered INTEGER, candidates INTEGER, agent_run_id TEXT REFERENCES agent_runs(id), error TEXT
+    )""")
+    connection.execute("""CREATE TABLE suggestions (
+        run_id TEXT NOT NULL REFERENCES suggestion_runs(id), work_id TEXT NOT NULL,
+        title TEXT NOT NULL, first_author TEXT, year INTEGER, doi TEXT, oa_url TEXT, venue TEXT,
+        kind TEXT NOT NULL CHECK (kind IN ('deepen', 'prepare', 'fill_gap')),
+        reason TEXT NOT NULL, abstract_quote TEXT NOT NULL, profile_basis TEXT,
+        from_papers_json TEXT NOT NULL, ties_json TEXT NOT NULL, score REAL,
+        suggested_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, work_id)
+    )""")
+    connection.execute("CREATE INDEX suggestions_work_idx ON suggestions(work_id)")
+    connection.execute("""CREATE TABLE scout_prompts (
+        asked_at TEXT NOT NULL, answer TEXT NOT NULL CHECK (answer IN ('refresh', 'keep', 'later'))
+    )""")
+    connection.execute("""CREATE TABLE profiles (
+        id TEXT PRIMARY KEY, cv_sha256 TEXT NOT NULL, created_at TEXT NOT NULL, model TEXT NOT NULL,
+        profile_json TEXT NOT NULL, redactions INTEGER NOT NULL, dropped_items INTEGER NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL
+    )""")
 
 
 def _create_openalex_schema(connection: sqlite3.Connection, rebuild_metadata: bool) -> None:

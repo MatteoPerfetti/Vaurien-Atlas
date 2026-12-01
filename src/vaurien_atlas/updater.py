@@ -58,10 +58,13 @@ def _sha256(path: Path) -> str:
 
 
 def monthly_spend(connection: sqlite3.Connection, now: datetime | None = None) -> float:
-    """Estimated model spend recorded this calendar month (agent runs)."""
+    """Estimated model spend recorded this calendar month (agent runs, including the scout, and profiles)."""
     month = (now or datetime.now(timezone.utc)).strftime("%Y-%m")
-    return connection.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM agent_runs WHERE started_at LIKE ?",
-                              (f"{month}%",)).fetchone()[0]
+    agents = connection.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM agent_runs WHERE started_at LIKE ?",
+                                (f"{month}%",)).fetchone()[0]
+    profiles = connection.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM profiles WHERE created_at LIKE ?",
+                                  (f"{month}%",)).fetchone()[0]
+    return agents + profiles
 
 
 def plan_update(connection: sqlite3.Connection, folders: dict[str, Path]) -> list[dict[str, Any]]:
@@ -104,7 +107,7 @@ def plan_update(connection: sqlite3.Connection, folders: dict[str, Path]) -> lis
 def run_update(connection: sqlite3.Connection, *, read_folder: str, queued_folder: str, model: str,
                client_factory: Callable[[], Any], analyze: bool = True,
                max_update_usd: float = DEFAULT_UPDATE_MAX_USD, max_monthly_usd: float = DEFAULT_MONTHLY_MAX_USD,
-               vault: str | None = None, openalex_get=None,
+               vault: str | None = None, goals: str | None = None, openalex_get=None,
                log: Callable[[str], None] = print) -> dict[str, Any]:
     """Process new papers one at a time, then refresh statuses, OpenAlex links and the vault."""
     from .openalex import OpenAlexError, http_get, link_all
@@ -163,7 +166,7 @@ def run_update(connection: sqlite3.Connection, *, read_folder: str, queued_folde
     sync_library(connection, read_folder=read_folder, queued_folder=queued_folder)
     if vault:
         from .obsidian_export import export_vault
-        exported = export_vault(connection, vault, include_proposed=True)
+        exported = export_vault(connection, vault, include_proposed=True, goals=goals)
         report["vault"] = {"created": len(exported.created), "updated": len(exported.updated),
                            "removed": len(exported.removed)}
     return report
@@ -184,7 +187,7 @@ def snapshot(folders: list[Path]) -> dict[str, tuple[int, int]]:
 
 def watch(update: Callable[[], Any], folders: list[Path], *, interval: float = 30.0,
           sleep: Callable[[float], None] = time.sleep, rounds: int | None = None,
-          log: Callable[[str], None] = print) -> None:
+          log: Callable[[str], None] = print, tick: Callable[[], Any] | None = None) -> None:
     """Run `update` at start and after each change, once the folders have been quiet for one interval.
 
     Between changes the only work is listing two folders and reading file sizes
@@ -192,8 +195,16 @@ def watch(update: Callable[[], Any], folders: list[Path], *, interval: float = 3
     the model, the export) runs only when a PDF was added, moved or removed.
     A failed update is logged and the watcher keeps going: it runs unattended,
     so one bad file or a network outage must not stop it until the next log-in.
+    `tick`, if given, runs after every check (the suggestion refresh question);
+    its failures are logged the same way.
     `rounds` limits the loop (for tests); by default it runs until interrupted.
     """
+    def safe(step: Callable[[], Any]) -> None:
+        try:
+            step()
+        except Exception as exc:  # noqa: BLE001 - logged, and the next round retries
+            log(f"Watcher step failed: {type(exc).__name__}")
+
     def safe_update():
         try:
             update()
@@ -215,3 +226,5 @@ def watch(update: Callable[[], Any], folders: list[Path], *, interval: float = 3
             dirty = False
             safe_update()
             last = snapshot(folders)
+        if tick:
+            safe(tick)

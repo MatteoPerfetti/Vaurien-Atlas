@@ -8,6 +8,10 @@ SQLite stays the source of truth; the vault is a readable view of it:
       Maps/Topic map.canvas    topics, linked when they appear in the same paper
       Papers/<Author Year - Title>.md
       Topics/<Topic name>.md
+      Suggestions/<Author Year - Title>.md   papers the reading scout suggested
+      Suggestion history.md    every suggestion ever made, and the refresh answers
+      My profile.md            what the scout knows: goals and the verified CV profile
+      My prompts.md            every goal and note written in the prompts window
 
 A paper note opens with an "In brief" box (question, main contribution, key
 finding, an "Open PDF" link), then its topics and the papers it shares topics
@@ -16,6 +20,11 @@ A topic note opens with its papers (note, PDF link, read or not, and the
 passage that justifies each link), then its definition and the topics that
 appear in the same papers; broader levels (field, subfield) list the papers of
 every topic below them. Topic-map cards show only that paper list.
+
+Reading suggestions (see scout_agent.py) are red in the graph and on the paper
+map while active (30 days, or longer if the person keeps them). Afterwards
+their notes stay, retagged `vaurien/suggested-past` so they leave the graph
+views, and "Suggestion history" lists every suggestion with its outcome.
 
 Safety rules, because the vault holds personal writing:
 - Everything is written inside one folder, `<vault>/Vaurien Atlas/`. Paths are
@@ -85,13 +94,23 @@ MAX_NAME_CHARS = 100
 # Colours chosen by the user: purple for papers already read, orange for papers
 # to read, blue for topics.
 READ_RGB, TO_READ_RGB, TOPIC_RGB = 0x8E44AD, 0xFF9800, 0x42A5F5
+# Red for papers suggested to read next, also chosen by the user.
+SUGGESTED_RGB = 0xE53935
 # Canvas accepts hex colours as well as presets ("3" yellow, "4" green, used for topics,
 # which have their own map).
 READ_COLOR, TO_READ_COLOR = f"#{READ_RGB:06X}", f"#{TO_READ_RGB:06X}"
+SUGGESTED_COLOR = f"#{SUGGESTED_RGB:06X}"
 ACCEPTED_COLOR, PROPOSED_COLOR = "4", "3"
 # Obsidian graph colour groups managed by `apply_graph_colors` (RGB as integers).
 GRAPH_GROUPS = [("tag:#vaurien/read", READ_RGB), ("tag:#vaurien/to-read", TO_READ_RGB),
-                ("tag:#vaurien/topic", TOPIC_RGB)]
+                ("tag:#vaurien/topic", TOPIC_RGB), ("tag:#vaurien/suggested", SUGGESTED_RGB)]
+HISTORY = "Suggestion history.md"
+PROFILE = "My profile.md"
+PROMPTS = "My prompts.md"
+SOURCE_LABELS = {"library": "OpenAlex citations around your library", "search": "the scout's own OpenAlex search",
+                 "undermind": "Undermind"}
+KIND_LABELS = {"deepen": "deepens what you have read", "prepare": "prepares a paper in your queue",
+               "fill_gap": "fills a gap in your background", "explore": "opens a theme from your prompts"}
 
 
 def reading_group(status: str) -> str:
@@ -212,12 +231,39 @@ class _Link:
 
 
 @dataclass
+class _Suggestion:
+    """A work the scout suggested, as its latest suggestion describes it."""
+    data: dict
+    path: str = ""
+
+    @property
+    def id(self) -> str:
+        return self.data["work_id"]
+
+    @property
+    def name(self) -> str:
+        d = self.data
+        head = " ".join(str(x) for x in (d["first_author"], d["year"]) if x)
+        return f"{head} - {d['title']}" if head else d["title"]
+
+    @property
+    def active(self) -> bool:
+        return self.data["state"] == "active"
+
+
+@dataclass
 class _Library:
     papers: dict[str, _Paper]
     topics: dict[str, _Topic]
     links: list[_Link]
     pending: tuple[int, int]
     include_proposed: bool
+    suggestions: list[_Suggestion] = field(default_factory=list)  # latest entry of each suggested work
+    history: list[dict] = field(default_factory=list)              # every suggestion row, newest first
+    prompts: list[tuple[str, str]] = field(default_factory=list)   # (date, answer) of refresh questions
+    reader_prompts: list[dict] = field(default_factory=list)       # goals and notes, newest first
+    profile: dict | None = None
+    goals: str | None = None
 
     def topics_of(self, paper_id: str) -> set[str]:
         return {link.topic_id for link in self.links if link.paper_id == paper_id}
@@ -326,7 +372,22 @@ def _collect(connection: sqlite3.Connection, include_proposed: bool) -> _Library
     links = [link for link in links if link.paper_id in papers]
     pending = (connection.execute("SELECT COUNT(*) FROM topics WHERE review_status='proposed'").fetchone()[0],
                connection.execute("SELECT COUNT(*) FROM relationships WHERE review_status='proposed'").fetchone()[0])
-    return _Library(papers, topics, links, pending, include_proposed)
+    lib = _Library(papers, topics, links, pending, include_proposed)
+    _collect_suggestions(connection, lib)
+    return lib
+
+
+def _collect_suggestions(connection: sqlite3.Connection, lib: _Library) -> None:
+    """Suggestions, refresh answers and the reader profile (tables from schema version 10)."""
+    from .profile import latest_profile
+    from .suggestions import suggestion_history
+    lib.history = suggestion_history(connection)
+    lib.suggestions = [_Suggestion(entry) for entry in lib.history if entry["latest"]]
+    lib.prompts = [(row[0][:10], row[1]) for row in connection.execute(
+        "SELECT asked_at, answer FROM scout_prompts ORDER BY asked_at DESC")]
+    lib.profile = latest_profile(connection)
+    from .prompts import list_prompts
+    lib.reader_prompts = list_prompts(connection)
 
 
 def _assign_paths(items: list, folder: str) -> None:
@@ -507,6 +568,134 @@ def _topic_note(topic: _Topic, lib: _Library) -> tuple[dict, str]:
     return front, "\n".join(lines)
 
 
+def _paper_ref(lib: _Library, paper_id: str) -> str:
+    paper = lib.papers.get(paper_id)
+    return _wikilink(paper.path, paper.short) if paper else f"paper {paper_id[:8]}"
+
+
+def _suggestion_note(item: _Suggestion, lib: _Library) -> tuple[dict, str]:
+    d = item.data
+    front = {"vaurien_type": "suggestion", "state": d["state"], "openalex": f"https://openalex.org/{d['work_id']}",
+             "suggested_on": d["dates"], "kind": d["kind"],
+             # Active suggestions count as papers (so the paper graph view shows them) and get the
+             # red colour group; past ones keep their note but leave the graph views.
+             "tags": ["vaurien/paper", "vaurien/suggested"] if item.active else ["vaurien/suggested-past"]}
+    lines = [f"# {inline(item.name)}", ""]
+    if d["state"] == "active":
+        title = f"Suggested to read: {KIND_LABELS[d['kind']]}"
+        kind = "tip"
+    elif d["state"] == "adopted":
+        title, kind = "Now in your library", "success"
+    else:
+        title, kind = f"Past suggestion (until {d['expires_at'][:10]})", "note"
+    box = [f"**Why:** {inline(d['reason'])}", f"**From the abstract:** \"{inline(d['abstract_quote'])}\""]
+    box.append("**Builds on:** " + ", ".join(_paper_ref(lib, p) for p in d["from_papers"]))
+    box.append("**Found by:** " + " · ".join(SOURCE_LABELS.get(s, s) for s in d.get("found_by") or ["library"]))
+    if d.get("profile_basis"):
+        box.append(f"**Motivated by:** {_basis_origin(d, lib)}: \"{inline(d['profile_basis'])}\"")
+    links = [f"[OpenAlex](https://openalex.org/{d['work_id']})"]
+    if d.get("doi"):
+        links.append(f"[DOI](https://doi.org/{quote(d['doi'], safe='/:.()-_;')})")
+    if d.get("oa_url") and str(d["oa_url"]).startswith(("https://", "http://")):
+        links.append(f"[Open-access PDF]({d['oa_url'].replace(')', '%29').replace(' ', '%20')})")
+    box.append(" · ".join(links))
+    lines += _callout(kind, title, box)
+    ties = d.get("ties") or {}
+    cited_by = [_paper_ref(lib, p) for p in ties.get("cited_by_library", [])]
+    cites = [_paper_ref(lib, p) for p in ties.get("cites_library", [])]
+    lines += ["", "## Why it is connected"]
+    if cited_by:
+        lines.append("- Cited by your papers: " + ", ".join(cited_by))
+    if cites:
+        lines.append("- Cites your papers: " + ", ".join(cites))
+    details = [str(x) for x in (d.get("venue") and inline(d["venue"]), d.get("year")) if x]
+    if details:
+        lines.append("- Published: " + ", ".join(details))
+    count = len(d["dates"])
+    lines.append(f"- Suggested {_plural(count, 'time')}: " + ", ".join(day[:10] for day in d["dates"])
+                 + (f" (source: {d['source']})" if d["source"] != "openalex" else ""))
+    return front, "\n".join(lines)
+
+
+def _basis_origin(d: dict, lib: _Library) -> str:
+    """Name the reader line a suggestion quotes: the goal, a dated note, or the CV profile."""
+    kind = d.get("basis_kind")
+    if kind == "note":
+        basis = " ".join(d["profile_basis"].split()).casefold()
+        note = next((p for p in lib.reader_prompts if p["kind"] == "note" and basis in p["text"].casefold()), None)
+        return f"your note of {note['created_at'][:10]}" if note else "your note"
+    return {"goal": "your goal", "profile": "your CV profile"}.get(kind, "your profile")
+
+
+def _prompts_note(lib: _Library) -> tuple[dict, str]:
+    """Every goal and note written in the prompts window, as the scout reads them."""
+    goal = next((p for p in lib.reader_prompts if p["kind"] == "goal" and p["active"]), None)
+    notes = [p for p in lib.reader_prompts if p["kind"] == "note" and p["active"]]
+    lines = ["# My prompts", "", "*Written in the prompts window (desktop shortcut \"Vaurien Atlas - My prompts\"). "
+             "The scout reads the goal and the notes in use at every refresh; a change refreshes the "
+             "suggestions a couple of minutes later.*", "", "## What I want to do"]
+    lines.append(inline(goal["text"]) if goal else "- not written yet")
+    lines += ["", f"## Notes in use ({len(notes)})"]
+    lines += [f"- {p['created_at'][:10]}: {inline(p['text'])}" for p in notes] or ["- none yet"]
+    lines += ["", "## Every prompt, newest first"]
+    states = {("goal", True): "current goal", ("goal", False): "earlier goal", ("note", True): "note in use",
+              ("note", False): "note switched off"}
+    lines += [f"- {p['created_at'][:10]} · *{states[(p['kind'], p['active'])]}* · {inline(p['text'])}"
+              for p in lib.reader_prompts] or ["- none yet"]
+    return {"vaurien_type": "prompts", "tags": ["vaurien/index"]}, "\n".join(lines)
+
+
+def _history_note(lib: _Library) -> tuple[dict, str]:
+    """Every suggestion ever made, grouped by refresh, with what became of it."""
+    lines = ["# Suggestion history", "",
+             "*Every paper the reading scout has suggested. Active ones are red on the maps; the others "
+             "stay listed here.*", ""]
+    by_run: dict[str, list[dict]] = defaultdict(list)
+    for entry in lib.history:
+        by_run[entry["suggested_at"][:10] + " " + entry["run_id"][:8]].append(entry)
+    paths = {s.id: s.path for s in lib.suggestions}
+    labels = {"active": "on the map", "expired": "expired", "adopted": "in your library"}
+    for run in sorted(by_run, reverse=True):
+        entries = by_run[run]
+        lines.append(f"## Refresh of {run[:10]} ({_plural(len(entries), 'suggestion')})")
+        for e in entries:
+            name = _Suggestion(e).name
+            again = " · suggested again" if e["dates"].index(e["suggested_at"]) > 0 else ""
+            found = ", ".join(SOURCE_LABELS.get(s, s) for s in e.get("found_by") or ["library"])
+            lines.append(f"- {_wikilink(paths[e['work_id']], name)} — {KIND_LABELS[e['kind']]} · "
+                         f"*{labels[e['state']]}*{again} · found by {found}")
+        lines.append("")
+    if not by_run:
+        lines += ["- none yet", ""]
+    lines.append("## Your answers to the refresh question")
+    names = {"refresh": "refreshed", "keep": "kept the current suggestions", "later": "asked to be reminded"}
+    lines += [f"- {day}: {names[answer]}" for day, answer in lib.prompts] or ["- none yet"]
+    return {"vaurien_type": "suggestion-history", "tags": ["vaurien/index"]}, "\n".join(lines)
+
+
+def _profile_note(lib: _Library) -> tuple[dict, str]:
+    """What the scout knows about the reader, with the CV passage behind each item."""
+    lines = ["# My profile", "", "*What the reading scout is told about you. Change the goals in "
+             "settings.local.toml; the rest is rebuilt when you replace your CV.*", "", "## Goals"]
+    lines.append(inline(lib.goals) if lib.goals else "- not written yet (use the prompts window)")
+    lines.append(f"*Notes and earlier goals: [[{EXPORT_FOLDER}/{PROMPTS.removesuffix('.md')}|My prompts]]*")
+    profile = lib.profile
+    if not profile:
+        lines += ["", "## From your CV", "- no profile yet (run `profile-build`)"]
+        return {"vaurien_type": "profile", "tags": ["vaurien/index"]}, "\n".join(lines)
+    data = profile["profile"]
+    sections = (("Background", "background", lambda i: i["text"]),
+                ("Skills", "skills", lambda i: f"{i['area']} ({i['level']})"),
+                ("Experience", "experience", lambda i: i["text"]))
+    for title, key, label in sections:
+        lines += ["", f"## {title}"]
+        lines += [f"- {inline(label(item))} — *\"{inline(item['quote'])}\"*" for item in data[key]] or ["- none"]
+    lines += ["", _plural(profile["redactions"], "piece") + " of personal data removed before the model call; "
+              + _plural(profile["dropped_items"], "item") + " dropped because the CV did not support them. "
+              f"Built on {profile['created_at'][:10]} with {profile['model']}."]
+    return {"vaurien_type": "profile", "tags": ["vaurien/index"]}, "\n".join(lines)
+
+
 def _home_note(lib: _Library) -> tuple[dict, str]:
     def paper_line(paper: _Paper) -> str:
         status = paper.analysis.get("analysis_status") if paper.analysis else "not analyzed"
@@ -526,10 +715,20 @@ def _home_note(lib: _Library) -> tuple[dict, str]:
               "## Graph views",
               "Open the graph view, paste one of these into **Filters → Search files**, then right-click "
               "the graph tab and choose **Bookmark** to keep it.",
-              "- Papers only, linked when they share topics: `tag:#vaurien/paper`",
+              "- Papers only, linked when they share topics (suggestions in red): `tag:#vaurien/paper`",
               "- Topics only, linked when they appear in the same paper: `tag:#vaurien/topic`",
               "- Papers and topics, without this page and the maps: `tag:#vaurien/paper OR tag:#vaurien/topic`",
               ""]
+    active = [s for s in lib.suggestions if s.active]
+    lines.append(f"## Read next ({len(active)})")
+    lines.append("*Suggested by the reading scout from OpenAlex, Undermind, your prompts and your profile; red "
+                 f"on the maps. [[{EXPORT_FOLDER}/{HISTORY.removesuffix('.md')}|Suggestion history]] · "
+                 f"[[{EXPORT_FOLDER}/{PROMPTS.removesuffix('.md')}|My prompts]] · "
+                 f"[[{EXPORT_FOLDER}/{PROFILE.removesuffix('.md')}|My profile]]*")
+    from .suggestions import REFRESH_DAYS
+    lines += [f"- {_wikilink(s.path, s.name)} — {inline(s.data['reason'])}" for s in active] or [
+        f"- none yet: every {REFRESH_DAYS} days the computer asks whether to look for new suggestions"]
+    lines.append("")
     papers = sorted(lib.papers.values(), key=lambda p: p.name.casefold())
     queue = [p for p in papers if p.reading_status == "queued"]
     lines.append(f"## Reading queue ({len(queue)})")
@@ -637,10 +836,22 @@ def _paper_map(lib: _Library) -> str:
         groups.append(("Not linked to other papers yet", alone))
     edges = [(a, b, f"{_plural(len(shared), 'shared topic')}: " + ", ".join(lib.topics[t].name for t in shared[:3])
               + (" ..." if len(shared) > 3 else "")) for (a, b), shared in sorted(pairs.items())]
-    return _canvas(groups, lambda p: f"{EXPORT_FOLDER}/{lib.papers[p].path}",
-                   lambda p: READ_COLOR if reading_group(lib.papers[p].reading_status) == "read" else TO_READ_COLOR,
-                   edges, 420, 300, "**Paper map**\n- Purple card: read\n- Orange card: to read\n"
-                                    "- Line: the two papers share topics (listed on the line)")
+    active = {s.id: s for s in lib.suggestions if s.active}
+    if active:
+        groups.append(("Suggested to read next", sorted(active, key=lambda w: active[w].name.casefold())))
+        edges += [(p, w, "suggested from") for w in sorted(active) for p in active[w].data["from_papers"]
+                  if p in lib.papers]
+
+    def card(node: str) -> str:
+        return f"{EXPORT_FOLDER}/{active[node].path if node in active else lib.papers[node].path}"
+
+    def color(node: str) -> str:
+        if node in active:
+            return SUGGESTED_COLOR
+        return READ_COLOR if reading_group(lib.papers[node].reading_status) == "read" else TO_READ_COLOR
+    return _canvas(groups, card, color, edges, 420, 300,
+                   "**Paper map**\n- Purple card: read\n- Orange card: to read\n- Red card: suggested to read "
+                   "next\n- Line: the two papers share topics (listed on the line)")
 
 
 def _topic_map(lib: _Library) -> str:
@@ -662,21 +873,33 @@ def _topic_map(lib: _Library) -> str:
                    subpath="#Papers")
 
 
-def build_notes(connection: sqlite3.Connection, include_proposed: bool = False) -> dict[str, Any]:
+def build_notes(connection: sqlite3.Connection, include_proposed: bool = False,
+                goals: str | None = None) -> dict[str, Any]:
     """Return {path relative to the export folder: (frontmatter, body) for notes, or str for raw files}."""
     lib = _collect(connection, include_proposed)
+    # The goal saved in the prompts window wins over the one in settings (read only: no import here).
+    saved = next((p["text"] for p in lib.reader_prompts if p["kind"] == "goal" and p["active"]), None)
+    lib.goals = saved or goals
     _assign_paths(list(lib.papers.values()), "Papers")
     _assign_paths(list(lib.topics.values()), "Topics")
+    _assign_paths(lib.suggestions, "Suggestions")
     files: dict[str, Any] = {HOME: _home_note(lib), PAPER_MAP: _paper_map(lib), TOPIC_MAP: _topic_map(lib)}
     files.update({p.path: _paper_note(p, lib) for p in lib.papers.values()})
     files.update({t.path: _topic_note(t, lib) for t in lib.topics.values()})
+    files.update({s.path: _suggestion_note(s, lib) for s in lib.suggestions})
+    if lib.history or lib.prompts:
+        files[HISTORY] = _history_note(lib)
+    if lib.profile or lib.goals:
+        files[PROFILE] = _profile_note(lib)
+    if lib.reader_prompts:
+        files[PROMPTS] = _prompts_note(lib)
     return files
 
 
 # ---------------------------------------------------------------------- graph colours
 
 def apply_graph_colors(vault: str | Path) -> bool:
-    """Add colour groups for read papers, papers to read and topics to Obsidian's graph settings.
+    """Add colour groups (read, to read, topics, suggested) to Obsidian's graph and graph bookmarks.
 
     This edits `.obsidian/graph.json`, which belongs to the user, so it runs only
     when explicitly requested. It keeps every other setting and every colour
@@ -692,13 +915,31 @@ def apply_graph_colors(vault: str | Path) -> bool:
     data = json.loads(current)
     ours = [{"query": query, "color": {"a": 1, "rgb": rgb}} for query, rgb in GRAPH_GROUPS]
     kept = [g for g in data.get("colorGroups", []) if not str(g.get("query", "")).startswith("tag:#vaurien/")]
-    if data.get("colorGroups") == kept + ours:
-        return False
-    if path.exists():
-        _write_atomic(path.with_name("graph.json.vaurien-backup"), current)
-    data["colorGroups"] = kept + ours
-    _write_atomic(path, json.dumps(data, indent=2))
-    return True
+    changed = data.get("colorGroups") != kept + ours
+    if changed:
+        if path.exists():
+            _write_atomic(path.with_name("graph.json.vaurien-backup"), current)
+        data["colorGroups"] = kept + ours
+        _write_atomic(path, json.dumps(data, indent=2))
+    # Bookmarked graph views keep their own copy of the colour groups: update those too.
+    bookmarks = path.with_name("bookmarks.json")
+    if bookmarks.exists():
+        saved = bookmarks.read_text(encoding="utf-8")
+        marks = json.loads(saved)
+        touched = False
+        for item in marks.get("items", []):
+            options = item.get("options") if item.get("type") == "graph" else None
+            if isinstance(options, dict):
+                others = [g for g in options.get("colorGroups", [])
+                          if not str(g.get("query", "")).startswith("tag:#vaurien/")]
+                if options.get("colorGroups") != others + ours:
+                    options["colorGroups"] = others + ours
+                    touched = True
+        if touched:
+            _write_atomic(bookmarks.with_name("bookmarks.json.vaurien-backup"), saved)
+            _write_atomic(bookmarks, json.dumps(marks, indent=2))
+            changed = True
+    return changed
 
 
 # ---------------------------------------------------------------------- writing
@@ -766,7 +1007,7 @@ def _write_atomic(path: Path, text: str) -> None:
 
 
 def export_vault(connection: sqlite3.Connection, vault: str | Path, *, include_proposed: bool = False,
-                 dry_run: bool = False) -> ExportReport:
+                 dry_run: bool = False, goals: str | None = None) -> ExportReport:
     """Write or update the generated files under `<vault>/Vaurien Atlas/`."""
     vault = Path(vault).resolve()
     if not vault.is_dir():
@@ -777,7 +1018,7 @@ def export_vault(connection: sqlite3.Connection, vault: str | Path, *, include_p
     owned: dict[str, dict] = manifest.get("files", {})
     report = ExportReport(dry_run=dry_run)
     writes: dict[str, str] = {}
-    files = build_notes(connection, include_proposed)
+    files = build_notes(connection, include_proposed, goals)
     for relative, content in sorted(files.items()):
         target = (root / relative).resolve()
         if root.resolve() not in target.parents:
