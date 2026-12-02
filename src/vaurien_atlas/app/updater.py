@@ -183,7 +183,7 @@ def run_update(connection: sqlite3.Connection, *, read_folder: str, queued_folde
             connection.rollback()
             log(f"Reading plan not updated: {type(exc).__name__}")
     if vault:
-        from vaurien_atlas.outputs.obsidian_export import export_vault
+        from vaurien_atlas.outputs.obsidian import export_vault
         exported = export_vault(connection, vault, include_proposed=True, goals=goals)
         report["vault"] = {"created": len(exported.created), "updated": len(exported.updated),
                            "removed": len(exported.removed)}

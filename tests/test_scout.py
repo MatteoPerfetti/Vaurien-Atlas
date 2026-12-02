@@ -10,7 +10,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from vaurien_atlas.outputs.obsidian_export import export_vault
+from vaurien_atlas.outputs.obsidian import export_vault
 from vaurien_atlas.core.paper import Paper, ReadingStatus
 from vaurien_atlas.ingest.paper_metadata import save_metadata
 from vaurien_atlas.agents.profile import redact, verify

@@ -2,8 +2,8 @@
 
 The code is organised by layer; a module should import only from its own layer or the layers below:
 
-    app/           orchestration and entry points: pipeline, updates and the watcher, setup, command line
-    outputs/       where the library is shown: Obsidian vault, Notion digest
+    app/           orchestration and entry points: pipeline, updates and the watcher, setup, cli/ (one module per command group)
+    outputs/       where the library is shown: obsidian/ (notes, maps, graph colours, safe writing), Notion digest
     assistant/     MCP server for the user's own Claude
     agents/        everything that calls a model (analyst, mapper, scout, planner, profile, loop, tracing)
     review/        human review of topics, links and citations

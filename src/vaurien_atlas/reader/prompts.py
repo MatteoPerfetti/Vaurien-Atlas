@@ -7,7 +7,7 @@ They are written in the prompts window (`prompts_window.py`) and stored in
   is checked);
 - Undermind and the scout's own searches look for papers on their themes;
 - a new or changed prompt triggers a refresh of the suggestions a couple of
-  minutes later (see cli.RefreshPrompter), without asking, because writing it
+  minutes later (see app/cli/updates.py, RefreshPrompter), without asking, because writing it
   was the request.
 
 Nothing is deleted. Saving a new goal keeps the old versions (inactive), and

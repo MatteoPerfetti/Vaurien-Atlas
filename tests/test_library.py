@@ -9,7 +9,7 @@ from uuid import uuid4
 from vaurien_atlas.ingest.ingestion import import_pdf
 from vaurien_atlas.core.knowledge import Topic
 from vaurien_atlas.ingest.library import relink_pdf, resolve_id, sync_library
-from vaurien_atlas.outputs.obsidian_export import apply_graph_colors
+from vaurien_atlas.outputs.obsidian import apply_graph_colors
 from vaurien_atlas.core.paper import ReadingStatus
 from vaurien_atlas.ingest.pdf_files import plan_renames
 from vaurien_atlas.ingest.paper_metadata import save_metadata

@@ -189,6 +189,21 @@ The project diary: what was built, decisions, live measurements and known issues
   - `review/topic_review.py` was removed: an early validator no longer used by the application (the mapper uses `topic_mapper.validate_topic_proposals`). Its storage tests remain in `test_topic_storage.py`.
   - Checked on real data: the vault export and the Notion digest are byte-identical to before. 167 tests pass (one removed with the validator, two added for the layers).
 
+- Code layout, step 3 of 3 (2026-12-02):
+  - `outputs/obsidian_export.py` (1,063 lines) became the package `outputs/obsidian/` along its existing sections:
+    - `common` (names, colours, text neutralisation, links, atomic writes);
+    - `model` (data from the database);
+    - `notes`, `canvas` and `graph`;
+    - `export` (manifest, keeping the reader's text, writing).
+
+    Each module imports only from the ones before it, and the package exposes the same public names.
+  - `app/cli.py` (859 lines, one function with a 33-branch if-chain) became the package `app/cli/`:
+    - one module per command group: `setup`, `updates`, `everyday`, `library`, `paper`, `inspection`, `review`;
+    - shared helpers in `common`.
+
+    Each group registers its commands and their handlers, `main` only dispatches, and `--help` lists the commands by group.
+  - Checked: all 33 commands are present with a handler, 167 tests pass, and the vault export is unchanged on real data. The only difference reported was Obsidian's own reformatting of the topic map.
+
 ## Decisions
 
 - Build one local Python application; SQLite is the structured source of truth.

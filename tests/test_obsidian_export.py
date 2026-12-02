@@ -12,7 +12,7 @@ from uuid import uuid4
 from vaurien_atlas.agents.analyst.analyst import SECTIONS
 from vaurien_atlas.app.cli import main
 from vaurien_atlas.core.knowledge import ReviewStatus, Topic
-from vaurien_atlas.outputs.obsidian_export import (BEGIN, EXPORT_FOLDER, MANIFEST_NAME, export_vault, inline,
+from vaurien_atlas.outputs.obsidian import (BEGIN, EXPORT_FOLDER, MANIFEST_NAME, export_vault, inline,
                                            safe_filename)
 from vaurien_atlas.core.paper import Paper, ReadingStatus
 from vaurien_atlas.ingest.paper_metadata import save_metadata
