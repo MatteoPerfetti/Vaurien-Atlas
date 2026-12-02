@@ -32,6 +32,8 @@ The server (`mcp_server.py`) runs on your computer, started by Claude when neede
 - `my_profile`
 - `add_note`, the only tool that writes: it saves a note as the prompts window does, so the next suggestions consider it.
 
+With ChatGPT, OpenAI's Codex CLI can use the same server: `codex mcp add vaurien-atlas -- <repo>\.venv\Scripts\python.exe -m vaurien_atlas.mcp_server` (see the README). ChatGPT in the browser only accepts remote MCP servers over HTTPS.
+
 To do the same by hand in Claude Code: `claude mcp add vaurien-atlas --scope user -- <repo>\.venv\Scripts\python.exe -m vaurien_atlas.mcp_server`.
 
 ## Notion page
@@ -107,6 +109,8 @@ A scheduled task named "Vaurien Atlas watch" starts the watcher hidden at every 
 ```powershell
 # Create the task and the desktop shortcut to the prompts window, and start the watcher
 .\.venv\Scripts\python -m vaurien_atlas.cli autostart --install
+# Free mode: never call a model (no analyses, suggestions or reading order), e.g. without an API key
+.\.venv\Scripts\python -m vaurien_atlas.cli autostart --install --no-analysis
 # Remove both
 .\.venv\Scripts\python -m vaurien_atlas.cli autostart --remove
 # Pause or resume without removing

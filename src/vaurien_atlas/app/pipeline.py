@@ -126,11 +126,15 @@ def process_pdf(connection: sqlite3.Connection, pdf: str, *, status: ReadingStat
     report.add("extract", "cached" if extraction.cached else "extracted", pages=len(extraction.pages))
 
     # 2b. Readable title (one small call, skipped if known). A failure here is not fatal.
+    # Without analysis (free mode, no API key, or the monthly ceiling reached) no model is
+    # called at all: the title then comes from OpenAlex in the next step.
     from vaurien_atlas.integrations.claude_provider import ClaudeClient
     from vaurien_atlas.ingest.paper_metadata import extract_missing
     entries = extract_missing(connection, lambda: ClaudeClient(get_client()), model=model,
-                              paper_ids=[str(registration.paper_id)])
-    if entries:
+                              paper_ids=[str(registration.paper_id)]) if analyze else []
+    if not analyze:
+        report.add("metadata", "skipped", reason="free mode: title from OpenAlex")
+    elif entries:
         entry = entries[0]
         report.add("metadata", entry["status"], **({"name": entry["name"], "cost_usd": entry["cost_usd"]}
                                                      if entry["status"] == "extracted" else {"reason": entry["reason"]}))

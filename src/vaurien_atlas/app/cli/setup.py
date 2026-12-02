@@ -18,6 +18,8 @@ def register(sub) -> None:
     choice = auto.add_mutually_exclusive_group(required=True)
     choice.add_argument("--install", action="store_true")
     choice.add_argument("--remove", action="store_true")
+    auto.add_argument("--no-analysis", action="store_true",
+                      help="watch in free mode only (no model calls), e.g. without an API key")
     auto.set_defaults(handler=autostart, needs_database=False)
     sub.add_parser("mcp-install", help="let your own Claude (Code or Desktop) answer questions about the library"
                    ).set_defaults(handler=mcp_install, needs_database=False)
@@ -53,7 +55,7 @@ def mcp_install(args) -> int:
 
 def autostart(args) -> int:
     from vaurien_atlas.app import onboarding
-    onboarding.autostart(install=args.install)
+    onboarding.autostart(install=args.install, free=args.no_analysis)
     print(f"Watcher task '{onboarding.TASK_NAME}' and the desktop shortcut "
           + ("installed and started." if args.install else "removed."))
     return 0

@@ -80,8 +80,12 @@ def _powershell(script: str, run: Callable = subprocess.run) -> subprocess.Compl
     return run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True)
 
 
-def autostart_script(install: bool, repository: Path = REPOSITORY, desktop: str | None = None) -> str:
-    """The PowerShell that creates or removes the log-in task and the desktop shortcut."""
+def autostart_script(install: bool, repository: Path = REPOSITORY, desktop: str | None = None,
+                     free: bool = False) -> str:
+    """The PowerShell that creates or removes the log-in task and the desktop shortcut.
+
+    `free` starts the watcher with --no-analysis: no model is ever called, for use without an API key.
+    """
     pythonw = repository / ".venv" / "Scripts" / "pythonw.exe"
     desktop = desktop or "[Environment]::GetFolderPath('Desktop')"
     shortcut = f"(Join-Path {desktop} '{SHORTCUT_NAME}')"
@@ -90,7 +94,8 @@ def autostart_script(install: bool, repository: Path = REPOSITORY, desktop: str 
                 f"Remove-Item {shortcut} -ErrorAction SilentlyContinue")
     return "; ".join([
         f"$action = New-ScheduledTaskAction -Execute '{pythonw}' -Argument "
-        f"'-m vaurien_atlas.cli watch --interval 60 --log data\\watch.log' -WorkingDirectory '{repository}'",
+        f"'-m vaurien_atlas.cli watch --interval 60 --log data\\watch.log{' --no-analysis' if free else ''}' "
+        f"-WorkingDirectory '{repository}'",
         "$trigger = New-ScheduledTaskTrigger -AtLogOn -User \"$env:USERDOMAIN\\$env:USERNAME\"",
         # Below-normal priority, no time limit, one instance, restarts after a crash, runs on battery.
         "$settings = New-ScheduledTaskSettingsSet -Priority 7 -ExecutionTimeLimit ([TimeSpan]::Zero) "
@@ -109,12 +114,12 @@ def autostart_script(install: bool, repository: Path = REPOSITORY, desktop: str 
         "$link.Save()"])
 
 
-def autostart(install: bool, run: Callable = subprocess.run) -> None:
+def autostart(install: bool, run: Callable = subprocess.run, free: bool = False) -> None:
     if sys.platform != "win32":
         raise ValueError("autostart is for Windows; elsewhere run `watch` from a terminal or your own scheduler")
     if install and not (REPOSITORY / ".venv" / "Scripts" / "pythonw.exe").is_file():
         raise ValueError("no .venv in the repository: create it first (see README)")
-    result = _powershell(autostart_script(install), run)
+    result = _powershell(autostart_script(install, free=free), run)
     if result.returncode != 0:
         raise ValueError("Windows refused the change (see Task Scheduler); nothing else was modified")
 
@@ -150,9 +155,15 @@ def status(settings: dict) -> list[tuple[bool, str]]:
                    else "Claude Code not found (optional: Undermind searches are skipped)"))
     checks.append((bool(settings.get("cv")), "CV set for the reader profile (optional)"))
     if sys.platform == "win32":
-        task = _powershell(f"(Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue).State")
-        state = task.stdout.strip()
-        checks.append((bool(state), f"watcher task: {state or 'not installed (autostart --install)'}"))
+        task = _powershell(f"$t = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue; "
+                           "if ($t) { \"$($t.State)|$($t.Actions[0].WorkingDirectory)\" }")
+        state, _, folder = task.stdout.strip().partition("|")
+        # The task name is the same for every copy of the repository: say which copy it runs.
+        ours = bool(folder) and Path(folder).resolve() == REPOSITORY.resolve()
+        if not state:
+            checks.append((False, "watcher task: not installed (autostart --install)"))
+        else:
+            checks.append((ours, f"watcher task: {state}" + ("" if ours else f", but for another copy at {folder}")))
     return checks
 
 

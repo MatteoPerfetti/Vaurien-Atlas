@@ -204,6 +204,21 @@ The project diary: what was built, decisions, live measurements and known issues
     Each group registers its commands and their handlers, `main` only dispatches, and `--help` lists the commands by group.
   - Checked: all 33 commands are present with a handler, 167 tests pass, and the vault export is unchanged on real data. The only difference reported was Obsidian's own reformatting of the topic map.
 
+- Fresh-clone test and README review (2026-12-02):
+  - Cloned from GitHub into a temporary folder, created a new venv and followed the README. The steps were install, tests (167), `init` with test folders, `status`, a free `update`, the vault and the MCP server. Everything worked, and the folder was deleted afterwards.
+  - Found and documented: on Windows, the `anthropic` package has file names long enough to break the install in deeply nested folders unless long paths are enabled. The README now says to clone into a short path.
+  - Fixed:
+    - `status` now says when the watcher task belongs to another copy of the repository.
+    - Free mode (`--no-analysis`) no longer asks the model for titles, so it never calls a model; titles come from OpenAlex.
+    - `autostart --install --no-analysis` runs the watcher in free mode, without the weekly suggestion question.
+  - README rewritten:
+    - an Anthropic API key and a Claude subscription are separate;
+    - how to set the key;
+    - a table of which features need what;
+    - how to use the library with ChatGPT (Codex CLI with the same MCP server; ChatGPT on the web only takes remote HTTPS servers);
+    - what works without any subscription and without any API key;
+    - privacy for Notion and assistants.
+
 ## Decisions
 
 - Build one local Python application; SQLite is the structured source of truth.

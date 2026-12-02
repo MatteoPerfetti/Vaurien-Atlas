@@ -149,7 +149,9 @@ def update_or_watch(connection, args) -> int:
           f"every {args.interval:g}s. Press Ctrl+C to stop.")
     prompter = RefreshPrompter(connection, args, update_vault=lambda: refresh_outputs(connection, args))
     try:
-        watch(timed_update, [Path(read), Path(queued)], interval=args.interval, tick=prompter.tick)
+        # In free mode (--no-analysis) nothing may call a model, so suggestions are not refreshed either.
+        watch(timed_update, [Path(read), Path(queued)], interval=args.interval,
+              tick=None if args.no_analysis else prompter.tick)
     except KeyboardInterrupt:
         print("Stopped watching.")
     return 0
