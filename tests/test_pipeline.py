@@ -9,12 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from vaurien_atlas.analyst import SECTIONS
-from vaurien_atlas.cli import main
-from vaurien_atlas.paper import ReadingStatus
-from vaurien_atlas.pipeline import process_pdf
-from vaurien_atlas.review import list_proposals
-from vaurien_atlas.storage import initialize_database, open_database
+from vaurien_atlas.agents.analyst.analyst import SECTIONS
+from vaurien_atlas.app.cli import main
+from vaurien_atlas.core.paper import ReadingStatus
+from vaurien_atlas.app.pipeline import process_pdf
+from vaurien_atlas.review.review import list_proposals
+from vaurien_atlas.core.storage import initialize_database, open_database
 
 try:
     from scripted_model import ScriptedClient, tool_use, turn
@@ -112,7 +112,7 @@ class PipelineTests(unittest.TestCase):
     def test_partial_analysis_stops_before_mapping(self):
         # The analyst submits a wrong page and then runs out of turns: partial result.
         script = [metadata_turn(), turn("tool_use", [tool_use("submit_analysis", analysis(page=1), "a")])]
-        with patch("vaurien_atlas.analyst_agent.DEFAULT_MAX_TURNS", 1):
+        with patch("vaurien_atlas.agents.analyst.analyst_agent.DEFAULT_MAX_TURNS", 1):
             report = self.process(lambda: ScriptedClient(script))
         self.assertEqual(report.stopped_at, "analyst")
         self.assertEqual(report.steps[-1]["analysis_status"], "partial")
@@ -129,9 +129,9 @@ class PipelineTests(unittest.TestCase):
     def test_process_pdf_command(self):
         db = str(Path(self.directory.name) / "cli.sqlite3")
         out = io.StringIO()
-        with fake_pypdf(), patch("vaurien_atlas.claude_provider.create_anthropic",
+        with fake_pypdf(), patch("vaurien_atlas.integrations.claude_provider.create_anthropic",
                                  return_value=ScriptedClient(full_script())), \
-                patch("vaurien_atlas.openalex.http_get", fake_openalex), contextlib.redirect_stdout(out):
+                patch("vaurien_atlas.integrations.openalex.http_get", fake_openalex), contextlib.redirect_stdout(out):
             self.assertEqual(main(["process-pdf", str(self.pdf), "--db", db, "--status", "queued"]), 0)
         text = out.getvalue()
         # By default topics come from OpenAlex and the mapper does not run.

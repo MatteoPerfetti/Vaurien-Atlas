@@ -7,8 +7,8 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
-from vaurien_atlas.paper import AnalysisScope, Paper, ReadingStatus
-from vaurien_atlas.storage import get_paper, initialize_database, open_database, save_paper
+from vaurien_atlas.core.paper import AnalysisScope, Paper, ReadingStatus
+from vaurien_atlas.core.storage import get_paper, initialize_database, open_database, save_paper
 
 
 class StorageTests(unittest.TestCase):

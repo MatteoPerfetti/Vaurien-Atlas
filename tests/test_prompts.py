@@ -5,12 +5,12 @@ import types
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from vaurien_atlas.prompts import (add_note, current_goal, interest_lines, list_prompts, prompt_refresh_due,
+from vaurien_atlas.reader.prompts import (add_note, current_goal, interest_lines, list_prompts, prompt_refresh_due,
                                    set_active, set_goal)
-from vaurien_atlas.scout_agent import run_scout
-from vaurien_atlas.storage import initialize_database, open_database
-from vaurien_atlas.undermind import UndermindError, parse_results, search
-from vaurien_atlas.suggestions import active_suggestions
+from vaurien_atlas.agents.scout.scout_agent import run_scout
+from vaurien_atlas.core.storage import initialize_database, open_database
+from vaurien_atlas.integrations.undermind import UndermindError, parse_results, search
+from vaurien_atlas.agents.scout.suggestions import active_suggestions
 
 try:
     from scripted_model import ScriptedClient, tool_use, turn

@@ -88,6 +88,18 @@ The project is also a hands-on study of agentic systems with Claude: a hand-writ
 
 ## Development
 
+The code in `src/vaurien_atlas/` is organised by layer:
+- `core` holds records, database and settings;
+- `ingest` turns PDFs into text and identity;
+- `integrations` talks to Anthropic, OpenAlex and Undermind;
+- `agents` holds the analyst, mapper, scout and planner;
+- `review` and `reader` handle human review and the reader's prompts;
+- `outputs` writes to Obsidian and Notion;
+- `assistant` is the MCP server;
+- `app` holds the pipeline, the watcher, setup and the command line.
+
+The package docstring (`src/vaurien_atlas/__init__.py`) has the map.
+
 ```powershell
 .\.venv\Scripts\python -m unittest discover -s tests
 ```

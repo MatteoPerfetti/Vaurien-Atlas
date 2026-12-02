@@ -3,7 +3,7 @@
 import unittest
 from types import SimpleNamespace
 
-from vaurien_atlas.claude_provider import (DEFAULT_MODEL, FALLBACK_BETA, SETTINGS, ClaudeClient,
+from vaurien_atlas.integrations.claude_provider import (DEFAULT_MODEL, FALLBACK_BETA, SETTINGS, ClaudeClient,
                                            ClaudeResponseError, request_settings)
 
 SCHEMA = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}

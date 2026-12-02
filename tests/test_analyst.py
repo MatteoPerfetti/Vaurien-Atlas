@@ -2,7 +2,7 @@
 
 import unittest
 
-from vaurien_atlas.analyst import AnalysisValidationError, SECTIONS, drop_reference_list, validate_analysis
+from vaurien_atlas.agents.analyst.analyst import AnalysisValidationError, SECTIONS, drop_reference_list, validate_analysis
 
 
 def valid():

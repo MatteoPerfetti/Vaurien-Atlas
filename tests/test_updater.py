@@ -6,8 +6,8 @@ import types
 import unittest
 from pathlib import Path
 
-from vaurien_atlas.storage import initialize_database, open_database
-from vaurien_atlas.updater import MAX_FAILED_ATTEMPTS, plan_update, run_update, watch
+from vaurien_atlas.core.storage import initialize_database, open_database
+from vaurien_atlas.app.updater import MAX_FAILED_ATTEMPTS, plan_update, run_update, watch
 
 try:
     from scripted_model import ScriptedClient, tool_use, turn

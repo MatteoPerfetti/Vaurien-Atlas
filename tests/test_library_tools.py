@@ -2,11 +2,11 @@
 
 import unittest
 
-from vaurien_atlas.library_tools import add_note, get_paper, library_overview, papers_on_topic, search_papers
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.paper_metadata import save_metadata
-from vaurien_atlas.prompts import list_prompts
-from vaurien_atlas.storage import initialize_database, open_database, save_paper
+from vaurien_atlas.assistant.library_tools import add_note, get_paper, library_overview, papers_on_topic, search_papers
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.ingest.paper_metadata import save_metadata
+from vaurien_atlas.reader.prompts import list_prompts
+from vaurien_atlas.core.storage import initialize_database, open_database, save_paper
 
 
 class LibraryToolTests(unittest.TestCase):

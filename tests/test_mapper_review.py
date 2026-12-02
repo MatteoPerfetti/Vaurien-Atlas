@@ -10,13 +10,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from vaurien_atlas.analyst import SECTIONS
-from vaurien_atlas.knowledge import ReviewStatus, Topic
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.review import decide, list_proposals
-from vaurien_atlas.storage import initialize_database, open_database, save_paper, save_topic
-from vaurien_atlas.topic_mapper import stage_proposals, validate_topic_proposals
-from vaurien_atlas.cli import main
+from vaurien_atlas.agents.analyst.analyst import SECTIONS
+from vaurien_atlas.core.knowledge import ReviewStatus, Topic
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.review.review import decide, list_proposals
+from vaurien_atlas.core.storage import initialize_database, open_database, save_paper, save_topic
+from vaurien_atlas.agents.mapper.topic_mapper import stage_proposals, validate_topic_proposals
+from vaurien_atlas.app.cli import main
 
 
 class MapperReviewTests(unittest.TestCase):

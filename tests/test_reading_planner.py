@@ -4,10 +4,10 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.paper_metadata import save_metadata
-from vaurien_atlas.reading_planner import dependency_order, plan_reading
-from vaurien_atlas.storage import initialize_database, open_database, save_paper
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.ingest.paper_metadata import save_metadata
+from vaurien_atlas.agents.reading_planner import dependency_order, plan_reading
+from vaurien_atlas.core.storage import initialize_database, open_database, save_paper
 
 
 class ReadingPlannerTests(unittest.TestCase):

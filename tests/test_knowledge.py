@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from uuid import uuid4
 
-from vaurien_atlas.knowledge import (
+from vaurien_atlas.core.knowledge import (
     EntityRef, EntityType, Evidence, Relationship, RelationType, ReviewStatus, Topic,
 )
 

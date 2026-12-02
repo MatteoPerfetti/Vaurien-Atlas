@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vaurien_atlas.citations import citation_map, update_citations
-from vaurien_atlas.obsidian_export import export_vault
+from vaurien_atlas.integrations.citations import citation_map, update_citations
+from vaurien_atlas.outputs.obsidian_export import export_vault
 
 try:
     from test_scout import ScoutLibrary

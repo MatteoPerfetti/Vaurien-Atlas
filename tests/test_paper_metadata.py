@@ -8,11 +8,11 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from vaurien_atlas.cli import main
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.paper_metadata import (MetadataError, display_name, extract_metadata, extract_missing,
+from vaurien_atlas.app.cli import main
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.ingest.paper_metadata import (MetadataError, display_name, extract_metadata, extract_missing,
                                           get_metadata, save_metadata)
-from vaurien_atlas.storage import initialize_database, open_database, save_paper
+from vaurien_atlas.core.storage import initialize_database, open_database, save_paper
 
 PAGES = ("COOPERATIVE HUNTING BEHAVIOR, PREY SELEC-\nTIVITY AND PREY HANDLING\nRobert L. Pitman\n"
          "Marine Mammal Science, 2011", "Second page text.")

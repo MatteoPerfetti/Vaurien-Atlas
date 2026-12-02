@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from uuid import uuid4
 
-from vaurien_atlas.paper import AnalysisScope, Paper, ReadingStatus
+from vaurien_atlas.core.paper import AnalysisScope, Paper, ReadingStatus
 
 
 class PaperTests(unittest.TestCase):

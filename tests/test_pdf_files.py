@@ -6,12 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vaurien_atlas.cli import main
-from vaurien_atlas.ingestion import import_pdf
-from vaurien_atlas.paper import ReadingStatus
-from vaurien_atlas.paper_metadata import save_metadata
-from vaurien_atlas.pdf_files import apply_renames, plan_renames, undo_renames
-from vaurien_atlas.storage import initialize_database, open_database
+from vaurien_atlas.app.cli import main
+from vaurien_atlas.ingest.ingestion import import_pdf
+from vaurien_atlas.core.paper import ReadingStatus
+from vaurien_atlas.ingest.paper_metadata import save_metadata
+from vaurien_atlas.ingest.pdf_files import apply_renames, plan_renames, undo_renames
+from vaurien_atlas.core.storage import initialize_database, open_database
 
 
 class RenameTests(unittest.TestCase):

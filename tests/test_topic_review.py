@@ -5,10 +5,10 @@ import unittest
 from dataclasses import replace
 from uuid import uuid4
 
-from vaurien_atlas.knowledge import EntityRef, EntityType, Evidence, Relationship, RelationType, ReviewStatus, Topic
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.storage import get_topic, initialize_database, open_database, save_paper, save_topic, search_topics
-from vaurien_atlas.topic_review import validate_proposal
+from vaurien_atlas.core.knowledge import EntityRef, EntityType, Evidence, Relationship, RelationType, ReviewStatus, Topic
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.core.storage import get_topic, initialize_database, open_database, save_paper, save_topic, search_topics
+from vaurien_atlas.review.topic_review import validate_proposal
 
 
 class TopicReviewTests(unittest.TestCase):

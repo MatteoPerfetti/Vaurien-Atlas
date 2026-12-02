@@ -10,13 +10,13 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from vaurien_atlas.analysis_workflow import run_analysis
-from vaurien_atlas.analyst import SECTIONS
-from vaurien_atlas.analyst_agent import AgentRunError, analyze_paper_agent
-from vaurien_atlas.cli import main
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.storage import initialize_database, open_database, save_paper
-from vaurien_atlas.tracing import load_trace
+from vaurien_atlas.agents.analyst.analysis_workflow import run_analysis
+from vaurien_atlas.agents.analyst.analyst import SECTIONS
+from vaurien_atlas.agents.analyst.analyst_agent import AgentRunError, analyze_paper_agent
+from vaurien_atlas.app.cli import main
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.core.storage import initialize_database, open_database, save_paper
+from vaurien_atlas.agents.tracing import load_trace
 
 try:
     from scripted_model import ScriptedClient, tool_use, turn
@@ -139,7 +139,7 @@ class AgentCliTests(unittest.TestCase):
             fake_pypdf = types.SimpleNamespace(__version__="test", PdfReader=reader)
             out = io.StringIO()
             with patch.dict("sys.modules", {"pypdf": fake_pypdf}), \
-                 patch("vaurien_atlas.claude_provider.create_anthropic", return_value=ScriptedClient(corrected_run())), \
+                 patch("vaurien_atlas.integrations.claude_provider.create_anthropic", return_value=ScriptedClient(corrected_run())), \
                  contextlib.redirect_stdout(out):
                 self.assertEqual(main(["import-pdf", str(pdf), "--db", db, "--status", "queued"]), 0)
                 self.assertEqual(main(["analyze-pdf", str(pdf), "--db", db, "--agent"]), 0)

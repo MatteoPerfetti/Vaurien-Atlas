@@ -7,10 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vaurien_atlas.agent_loop import AgentOutcome, Step, ToolCall
-from vaurien_atlas.cli import main
-from vaurien_atlas.storage import initialize_database, open_database
-from vaurien_atlas.tracing import AgentTracer, format_trace, load_trace
+from vaurien_atlas.agents.agent_loop import AgentOutcome, Step, ToolCall
+from vaurien_atlas.app.cli import main
+from vaurien_atlas.core.storage import initialize_database, open_database
+from vaurien_atlas.agents.tracing import AgentTracer, format_trace, load_trace
 
 USAGE = {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 0}
 

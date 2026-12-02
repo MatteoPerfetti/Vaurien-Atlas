@@ -4,10 +4,10 @@ import json
 import unittest
 from uuid import uuid4
 
-from vaurien_atlas.analyst import SECTIONS
-from vaurien_atlas.metrics import estimate_cost, summarize_runs
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.storage import initialize_database, open_database, save_paper
+from vaurien_atlas.agents.analyst.analyst import SECTIONS
+from vaurien_atlas.agents.metrics import estimate_cost, summarize_runs
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.core.storage import initialize_database, open_database, save_paper
 
 
 class MetricsTests(unittest.TestCase):

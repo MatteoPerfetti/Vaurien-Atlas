@@ -6,7 +6,7 @@ import types
 import unittest
 from pathlib import Path
 
-from vaurien_atlas.notion_digest import _text, build_digest, sync
+from vaurien_atlas.outputs.notion_digest import _text, build_digest, sync
 
 try:
     from test_scout import ScoutLibrary

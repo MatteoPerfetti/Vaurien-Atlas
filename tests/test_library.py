@@ -6,16 +6,16 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 
-from vaurien_atlas.ingestion import import_pdf
-from vaurien_atlas.knowledge import Topic
-from vaurien_atlas.library import relink_pdf, resolve_id, sync_library
-from vaurien_atlas.obsidian_export import apply_graph_colors
-from vaurien_atlas.paper import ReadingStatus
-from vaurien_atlas.pdf_files import plan_renames
-from vaurien_atlas.paper_metadata import save_metadata
-from vaurien_atlas.review import decide_many, format_proposals
-from vaurien_atlas.storage import initialize_database, open_database, save_topic
-from vaurien_atlas.settings import load_settings
+from vaurien_atlas.ingest.ingestion import import_pdf
+from vaurien_atlas.core.knowledge import Topic
+from vaurien_atlas.ingest.library import relink_pdf, resolve_id, sync_library
+from vaurien_atlas.outputs.obsidian_export import apply_graph_colors
+from vaurien_atlas.core.paper import ReadingStatus
+from vaurien_atlas.ingest.pdf_files import plan_renames
+from vaurien_atlas.ingest.paper_metadata import save_metadata
+from vaurien_atlas.review.review import decide_many, format_proposals
+from vaurien_atlas.core.storage import initialize_database, open_database, save_topic
+from vaurien_atlas.core.settings import load_settings
 
 
 class LibraryTests(unittest.TestCase):

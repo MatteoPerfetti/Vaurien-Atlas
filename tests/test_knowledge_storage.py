@@ -7,9 +7,9 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
-from vaurien_atlas.knowledge import EntityRef, EntityType, Evidence, Relationship, RelationType, ReviewStatus, Topic
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.storage import (get_paper, get_relationship, get_topic, initialize_database,
+from vaurien_atlas.core.knowledge import EntityRef, EntityType, Evidence, Relationship, RelationType, ReviewStatus, Topic
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.core.storage import (get_paper, get_relationship, get_topic, initialize_database,
                                    open_database, save_paper, save_relationship, save_topic)
 
 

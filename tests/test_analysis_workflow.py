@@ -4,9 +4,9 @@ import json
 import unittest
 from unittest.mock import patch
 
-from vaurien_atlas.analysis_workflow import run_analysis
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.storage import initialize_database, open_database, save_paper
+from vaurien_atlas.agents.analyst.analysis_workflow import run_analysis
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.core.storage import initialize_database, open_database, save_paper
 
 try:
     from scripted_model import ScriptedClient, tool_use, turn
@@ -44,7 +44,7 @@ class AnalysisWorkflowTests(unittest.TestCase):
         self.assertEqual((first, cached, self.calls), (second, True, 1))
         run_analysis(self.conn, self.factory, **(self.kwargs | {"model": "claude-sonnet-5-5"}))
         run_analysis(self.conn, self.factory, **(self.kwargs | {"extraction_limitations": ["new limitation"]}))
-        from vaurien_atlas import claude_provider
+        from vaurien_atlas.integrations import claude_provider
         with patch.dict(claude_provider.SETTINGS, {"effort": "low"}):  # a setting that can change the answer
             run_analysis(self.conn, self.factory, **self.kwargs)
         self.assertEqual(self.calls, 4)

@@ -4,10 +4,10 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from vaurien_atlas.agent_loop import run_agent, summarize_arguments
-from vaurien_atlas.agent_tools import PaperTools
-from vaurien_atlas.analyst import SECTIONS
-from vaurien_atlas.claude_provider import ClaudeResponseError
+from vaurien_atlas.agents.agent_loop import run_agent, summarize_arguments
+from vaurien_atlas.agents.analyst.agent_tools import PaperTools
+from vaurien_atlas.agents.analyst.analyst import SECTIONS
+from vaurien_atlas.integrations.claude_provider import ClaudeResponseError
 
 try:
     from scripted_model import ScriptedClient, tool_use, turn

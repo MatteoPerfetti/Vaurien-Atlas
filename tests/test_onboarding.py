@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vaurien_atlas.onboarding import TASK_NAME, autostart_script, init
-from vaurien_atlas.prompts import current_goal
-from vaurien_atlas.settings import load_settings
-from vaurien_atlas.storage import open_database
+from vaurien_atlas.app.onboarding import TASK_NAME, autostart_script, init
+from vaurien_atlas.reader.prompts import current_goal
+from vaurien_atlas.core.settings import load_settings
+from vaurien_atlas.core.storage import open_database
 
 
 class OnboardingTests(unittest.TestCase):

@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vaurien_atlas.ingestion import import_pdf
-from vaurien_atlas.paper import ReadingStatus
-from vaurien_atlas.storage import get_paper, initialize_database, open_database
+from vaurien_atlas.ingest.ingestion import import_pdf
+from vaurien_atlas.core.paper import ReadingStatus
+from vaurien_atlas.core.storage import get_paper, initialize_database, open_database
 
 
 class ImportTests(unittest.TestCase):

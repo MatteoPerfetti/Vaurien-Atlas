@@ -3,8 +3,8 @@
 import json
 import unittest
 
-from vaurien_atlas.agent_tools import MAX_SEARCH_RESULTS, PaperTools
-from vaurien_atlas.analyst import ANALYSIS_SCHEMA, SECTIONS
+from vaurien_atlas.agents.analyst.agent_tools import MAX_SEARCH_RESULTS, PaperTools
+from vaurien_atlas.agents.analyst.analyst import ANALYSIS_SCHEMA, SECTIONS
 
 # Page 2 reproduces the baseline's failure: a verbatim sentence cited as page 1.
 PAGES = (

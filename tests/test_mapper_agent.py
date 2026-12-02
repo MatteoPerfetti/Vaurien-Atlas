@@ -10,15 +10,15 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from vaurien_atlas.analyst import SECTIONS
-from vaurien_atlas.analyst_agent import AgentRunError
-from vaurien_atlas.cli import main
-from vaurien_atlas.knowledge import ReviewStatus, Topic
-from vaurien_atlas.mapper_agent import MapperTools, run_mapper_agent
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.review import decide, list_proposals
-from vaurien_atlas.storage import initialize_database, open_database, save_paper, save_topic
-from vaurien_atlas.tracing import load_trace
+from vaurien_atlas.agents.analyst.analyst import SECTIONS
+from vaurien_atlas.agents.analyst.analyst_agent import AgentRunError
+from vaurien_atlas.app.cli import main
+from vaurien_atlas.core.knowledge import ReviewStatus, Topic
+from vaurien_atlas.agents.mapper.mapper_agent import MapperTools, run_mapper_agent
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.review.review import decide, list_proposals
+from vaurien_atlas.core.storage import initialize_database, open_database, save_paper, save_topic
+from vaurien_atlas.agents.tracing import load_trace
 
 try:
     from scripted_model import ScriptedClient, tool_use, turn
@@ -135,7 +135,7 @@ class MapperAgentTests(unittest.TestCase):
             finally:
                 target.close()
             out = io.StringIO()
-            with patch("vaurien_atlas.claude_provider.create_anthropic",
+            with patch("vaurien_atlas.integrations.claude_provider.create_anthropic",
                        return_value=ScriptedClient(self.scripted_run())), contextlib.redirect_stdout(out):
                 code = main(["map-topics", "--db", str(path), "--run", str(self.run_id),
                              "--extractor-version", "test", "--agent"])

@@ -10,14 +10,14 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from vaurien_atlas.obsidian_export import export_vault
-from vaurien_atlas.paper import Paper, ReadingStatus
-from vaurien_atlas.paper_metadata import save_metadata
-from vaurien_atlas.profile import redact, verify
-from vaurien_atlas.scout_agent import run_scout
-from vaurien_atlas.knowledge import ReviewStatus, Topic
-from vaurien_atlas.storage import initialize_database, open_database, save_paper, save_topic
-from vaurien_atlas.suggestions import (active_suggestions, find_candidates, rate, record_answer, refresh_due,
+from vaurien_atlas.outputs.obsidian_export import export_vault
+from vaurien_atlas.core.paper import Paper, ReadingStatus
+from vaurien_atlas.ingest.paper_metadata import save_metadata
+from vaurien_atlas.agents.profile import redact, verify
+from vaurien_atlas.agents.scout.scout_agent import run_scout
+from vaurien_atlas.core.knowledge import ReviewStatus, Topic
+from vaurien_atlas.core.storage import initialize_database, open_database, save_paper, save_topic
+from vaurien_atlas.agents.scout.suggestions import (active_suggestions, find_candidates, rate, record_answer, refresh_due,
                                        suggestion_history)
 
 try:

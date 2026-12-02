@@ -11,11 +11,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from vaurien_atlas.cli import main
-from vaurien_atlas.extraction import ExtractionError, extract_pdf
-from vaurien_atlas.ingestion import import_pdf
-from vaurien_atlas.paper import ReadingStatus
-from vaurien_atlas.storage import initialize_database, open_database
+from vaurien_atlas.app.cli import main
+from vaurien_atlas.ingest.extraction import ExtractionError, extract_pdf
+from vaurien_atlas.ingest.ingestion import import_pdf
+from vaurien_atlas.core.paper import ReadingStatus
+from vaurien_atlas.core.storage import initialize_database, open_database
 
 
 class Page:
@@ -71,7 +71,7 @@ class ExtractionTests(unittest.TestCase):
 
     def test_page_warning_is_kept_with_the_text_and_reported(self):
         # Seen live on the SWAG paper: one figure-heavy page made pypdf skip some content.
-        from vaurien_atlas.pipeline import extraction_limitations
+        from vaurien_atlas.app.pipeline import extraction_limitations
 
         class WarningPage:
             def extract_text(self):
