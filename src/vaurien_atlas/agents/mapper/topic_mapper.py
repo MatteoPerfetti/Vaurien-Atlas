@@ -12,13 +12,14 @@ import json
 import sqlite3
 from uuid import UUID, uuid4
 
-from vaurien_atlas.agents.analyst.analyst import SECTIONS, _object, prepare_evidence_review, validate_analysis
+from vaurien_atlas.agents.analyst.analyst import SECTIONS, prepare_evidence_review, validate_analysis
+from vaurien_atlas.core.schema import strict_object
 from vaurien_atlas.core.knowledge import ReviewStatus, Topic
 from vaurien_atlas.core.storage import _require_foreign_keys
 
 _str = {"type": "string"}
-SCHEMA = _object({"new_topics": {"type": "array", "items": _object({"name": _str, "definition": _str})},
-                  "links": {"type": "array", "items": _object({"existing_id": _str, "new_name": _str,
+SCHEMA = strict_object({"new_topics": {"type": "array", "items": strict_object({"name": _str, "definition": _str})},
+                  "links": {"type": "array", "items": strict_object({"existing_id": _str, "new_name": _str,
                       "page": {"type": "integer"}, "quote": _str})}})
 
 

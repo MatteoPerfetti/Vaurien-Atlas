@@ -61,3 +61,8 @@ class Paper:
         # This only catches identical strings, not paths to the same file.
         if len(set(self.source_files)) != len(self.source_files):
             raise ValueError("source_files must not contain duplicate paths")
+
+
+def reading_group(status: str) -> str:
+    """Two groups are enough to see progress: read, or still to read (queued, reading, deferred)."""
+    return "read" if status == "read" else "to-read"

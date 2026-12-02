@@ -18,6 +18,8 @@ import re
 from copy import deepcopy
 from typing import Any
 
+from vaurien_atlas.core.schema import strict_object
+
 # v3: quote matching also tolerates end-of-line hyphenation. Bumping the policy
 # invalidates cached analyses, because the same model output can now validate differently.
 ANALYSIS_POLICY_VERSION = "partial_review_v3"
@@ -27,16 +29,12 @@ SECTIONS = ("research_question", "contributions", "methods", "assumptions_limita
 class AnalysisValidationError(ValueError):
     """A controlled validation failure; messages never contain source text."""
 
-def _object(properties: dict[str, Any]) -> dict[str, Any]:
-    """Build a strict JSON Schema object with every supplied field required."""
-    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
-
 # Every claim has an origin and quotations pointing to numbered source pages.
 _text = {"type": "string"}
-_evidence = _object({"page": {"type": "integer"}, "quote": _text})
-_claim = _object({"text": _text, "origin": {"type": "string", "enum": ["paper_claim", "background", "interpretation"]},
+_evidence = strict_object({"page": {"type": "integer"}, "quote": _text})
+_claim = strict_object({"text": _text, "origin": {"type": "string", "enum": ["paper_claim", "background", "interpretation"]},
                   "evidence": {"type": "array", "items": _evidence}})
-ANALYSIS_SCHEMA = _object({**{name: {"type": "array", "items": _claim} for name in SECTIONS},
+ANALYSIS_SCHEMA = strict_object({**{name: {"type": "array", "items": _claim} for name in SECTIONS},
                            "unknowns": {"type": "array", "items": _text},
                            "extraction_limitations": {"type": "array", "items": _text}})
 

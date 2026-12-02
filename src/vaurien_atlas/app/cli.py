@@ -816,7 +816,7 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as exc:
                     print(f"Analysis failed ({_describe_failure(exc)}); see analysis-stats for the run status.", file=sys.stderr)
                     return 2
-                from vaurien_atlas.agents.metrics import estimate_cost
+                from vaurien_atlas.integrations.pricing import estimate_cost
                 print(f"Run: {run_id} ({'cached' if cached else 'new'})")
                 print(f"Extractor version: {extraction.extractor_version}")
                 usage = result.get("usage") or {}

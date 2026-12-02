@@ -39,7 +39,8 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["order"]
 def planner_inputs(connection: sqlite3.Connection, goals: str | None = None) -> dict[str, Any]:
     """Everything the plan depends on: to-read and read papers, citations, and the reader's lines."""
     from vaurien_atlas.integrations.citations import citation_map
-    from vaurien_atlas.outputs.obsidian_export import _first_claim, _latest_analysis, reading_group
+    from vaurien_atlas.core.paper import reading_group
+    from vaurien_atlas.review.library_view import first_claim, latest_analysis
     from vaurien_atlas.ingest.paper_metadata import display_name, get_metadata
     from vaurien_atlas.agents.profile import latest_profile, profile_lines
     from vaurien_atlas.reader.prompts import interest_lines
@@ -47,13 +48,13 @@ def planner_inputs(connection: sqlite3.Connection, goals: str | None = None) -> 
     papers = {}
     for paper_id, status in connection.execute("""SELECT id, reading_status FROM papers p
             WHERE EXISTS (SELECT 1 FROM paper_sources s WHERE s.paper_id = p.id) ORDER BY id"""):
-        analysis = _latest_analysis(connection, paper_id)
+        analysis = latest_analysis(connection, paper_id)
         topics = [row[0] for row in connection.execute("""SELECT t.name FROM relationships r JOIN topics t
             ON t.id = r.target WHERE r.paper_source = ? AND r.review_status = 'accepted' ORDER BY t.name""",
             (paper_id,))]
         papers[paper_id] = {"name": display_name(get_metadata(connection, paper_id)) or paper_id[:SHORT],
                             "read": reading_group(status) == "read", "topics": topics,
-                            "question": _first_claim(analysis, "research_question"),
+                            "question": first_claim(analysis, "research_question"),
                             "analysis": analysis.get("run_id") if analysis else None}
     profile = latest_profile(connection)
     lines = interest_lines(connection, goals) + profile_lines(profile["profile"] if profile else None, None)
@@ -107,7 +108,7 @@ def facts(paper_id: str, inputs: dict) -> list[str]:
 def plan_reading(connection: sqlite3.Connection, client_factory: Callable[[], Any], *, model: str,
                  goals: str | None = None, force: bool = False) -> dict[str, Any]:
     """Compute (or reuse) the reading order of the to-read papers; `client_factory` returns a ClaudeClient."""
-    from vaurien_atlas.agents.metrics import estimate_cost
+    from vaurien_atlas.integrations.pricing import estimate_cost
     inputs = planner_inputs(connection, goals)
     queued = [p for p, info in inputs["papers"].items() if not info["read"]]
     digest = input_hash(inputs, model)

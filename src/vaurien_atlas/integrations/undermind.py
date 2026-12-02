@@ -4,7 +4,7 @@ Undermind (undermind.ai) is a semantic search engine over scientific
 abstracts. It is connected to the user's Claude account as a connector, not
 to this application, and it has no API key of its own here. So the scout
 reaches it the way the user does: by running the Claude Code command line
-non-interactively (`claude -p`) with **only Undermind's read-only search tools
+non-interactively (`claude -p`, see claude_code.py) with **only Undermind's read-only search tools
 allowed**. That session writes one short sample abstract per theme, runs the
 searches and answers with a JSON list of titles.
 
@@ -27,13 +27,9 @@ Undermind; nothing else is.
 
 from __future__ import annotations
 
-import glob
 import json
-import os
 import re
-import shutil
 import subprocess
-from pathlib import Path
 from typing import Any
 
 MAX_THEMES = 4
@@ -56,19 +52,6 @@ Themes:
 
 class UndermindError(RuntimeError):
     """Claude Code could not be run or did not return a usable list; the message is a fixed label."""
-
-
-def find_claude_cli(configured: str | None = None) -> str | None:
-    """The Claude Code executable: from settings, on PATH, or the newest copy shipped with VS Code."""
-    if configured and Path(configured).is_file():
-        return configured
-    found = shutil.which("claude")
-    if found:
-        return found
-    pattern = str(Path.home() / ".vscode" / "extensions" / "anthropic.claude-code-*" / "resources" /
-                  "native-binary" / "claude.exe")
-    copies = sorted(glob.glob(pattern), key=os.path.getmtime)
-    return copies[-1] if copies else None
 
 
 def parse_results(text: str, themes: int) -> list[dict[str, Any]]:
@@ -97,24 +80,12 @@ def search(themes: list[str], *, cli: str | None = None, run=subprocess.run) -> 
     themes = [" ".join(t.split())[:600] for t in themes if t and t.strip()][:MAX_THEMES]
     if not themes:
         return {"results": [], "cost_usd": 0.0}
-    executable = find_claude_cli(cli)
-    if not executable:
-        raise UndermindError("Claude Code command line not found")
+    from vaurien_atlas.integrations.claude_code import ClaudeCodeError, run_headless
     prompt = PROMPT.format(limit=RESULTS_PER_THEME,
                            themes="\n".join(f"{i}. {theme}" for i, theme in enumerate(themes, 1)))
-    command = [executable, "-p", prompt, "--allowedTools", ALLOWED_TOOLS, "--model", "haiku",
-               "--output-format", "json"]
     try:
-        # CREATE_NO_WINDOW: the watcher runs hidden; no console window should flash.
-        completed = run(command, capture_output=True, text=True, encoding="utf-8", timeout=TIMEOUT_SECONDS,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise UndermindError("Claude Code did not finish") from exc
-    try:
-        answer = json.loads(completed.stdout)
-    except (TypeError, json.JSONDecodeError) as exc:
-        raise UndermindError(f"Claude Code failed (exit {completed.returncode})") from exc
-    if answer.get("is_error"):
-        raise UndermindError("Claude Code reported an error")
+        answer = run_headless(prompt, allowed_tools=ALLOWED_TOOLS, cli=cli, timeout=TIMEOUT_SECONDS, run=run)
+    except ClaudeCodeError as exc:
+        raise UndermindError(str(exc)) from exc
     return {"results": parse_results(answer.get("result", ""), len(themes)),
             "cost_usd": answer.get("total_cost_usd"), "themes": themes}

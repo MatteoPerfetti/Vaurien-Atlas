@@ -177,6 +177,18 @@ The project diary: what was built, decisions, live measurements and known issues
   - The 166 tests pass, as before the move. Earlier messages that mentioned 177–182 tests miscounted.
   - Next: step 2 (move shared helpers out of `obsidian_export`, a shared Claude Code runner, unify review) and step 3 (split `obsidian_export.py` and `cli.py`).
 
+- Code layout, step 2 of 3 (2026-12-02):
+  - Dependencies now point only downwards, enforced by `tests/test_layers.py`. Five upward imports were removed.
+  - New shared modules:
+    - `review/library_view.py`: the latest analysis with review decisions, the first claim as plain text, the PDF location and the papers overview. These were private helpers of the Obsidian exporter and the MCP tools, borrowed by the scout, the planner and Notion.
+    - `integrations/claude_code.py`: one headless Claude Code runner, used by Undermind and Notion.
+    - `integrations/pricing.py`: cost estimates.
+    - `core/schema.py`: strict JSON objects.
+    - `core/filenames.py`: safe file names.
+    - `reading_group` moved to `core/paper.py`.
+  - `review/topic_review.py` was removed: an early validator no longer used by the application (the mapper uses `topic_mapper.validate_topic_proposals`). Its storage tests remain in `test_topic_storage.py`.
+  - Checked on real data: the vault export and the Notion digest are byte-identical to before. 167 tests pass (one removed with the validator, two added for the layers).
+
 ## Decisions
 
 - Build one local Python application; SQLite is the structured source of truth.

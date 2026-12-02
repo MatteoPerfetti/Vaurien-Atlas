@@ -13,36 +13,15 @@ page numbers, so the assistant can cite them.
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from typing import Any
 
 from vaurien_atlas.agents.analyst.analyst import SECTIONS
+from vaurien_atlas.review.library_view import papers_overview, pdf_location
 
 MAX_RESULTS = 10
 SHORT = 8
-
-
-def _papers(connection: sqlite3.Connection) -> dict[str, dict]:
-    """Library papers (those with a file), with name, status, topics, keywords and latest analysis."""
-    from vaurien_atlas.outputs.obsidian_export import _latest_analysis, reading_group
-    from vaurien_atlas.ingest.paper_metadata import display_name, get_metadata
-    papers = {}
-    for paper_id, status in connection.execute("""SELECT id, reading_status FROM papers p
-            WHERE EXISTS (SELECT 1 FROM paper_sources s WHERE s.paper_id = p.id)"""):
-        work = connection.execute("SELECT external_id, keywords_json FROM external_works WHERE paper_id=?",
-                                  (paper_id,)).fetchone()
-        papers[paper_id] = {
-            "id": paper_id[:SHORT], "name": display_name(get_metadata(connection, paper_id)) or paper_id[:SHORT],
-            "status": "read" if reading_group(status) == "read" else "to read",
-            "topics": [r[0] for r in connection.execute("""SELECT t.name FROM relationships r JOIN topics t
-                ON t.id = r.target WHERE r.paper_source=? AND r.review_status='accepted' ORDER BY t.name""",
-                (paper_id,))],
-            "keywords": [k["name"] for k in json.loads(work[1])] if work else [],
-            "openalex": f"https://openalex.org/{work[0]}" if work else None,
-            "analysis": _latest_analysis(connection, paper_id)}
-    return papers
 
 
 def _find_paper(papers: dict[str, dict], paper: str) -> str:
@@ -79,7 +58,7 @@ def library_overview(connection: sqlite3.Connection) -> dict[str, Any]:
     from vaurien_atlas.reader.prompts import interest_lines
     from vaurien_atlas.agents.reading_planner import latest_plan
     from vaurien_atlas.agents.scout.suggestions import active_suggestions
-    papers = _papers(connection)
+    papers = papers_overview(connection)
     topics: dict[str, int] = {}
     for info in papers.values():
         for topic in info["topics"]:
@@ -102,7 +81,7 @@ def search_papers(connection: sqlite3.Connection, query: str) -> list[dict[str, 
     if not words:
         raise ValueError("give a few words to search for")
     results = []
-    for info in _papers(connection).values():
+    for info in papers_overview(connection).values():
         claims = [line for lines in _claims(info["analysis"]).values() for line in lines]
         fields = [info["name"]] + info["topics"] + info["keywords"] + claims
         text = " ".join(fields).casefold()
@@ -117,15 +96,14 @@ def search_papers(connection: sqlite3.Connection, query: str) -> list[dict[str, 
 def get_paper(connection: sqlite3.Connection, paper: str) -> dict[str, Any]:
     """Everything about one paper: status, topics, keywords, citations in the library and its analysis."""
     from vaurien_atlas.integrations.citations import citation_map
-    from vaurien_atlas.outputs.obsidian_export import _pdf_location
-    papers = _papers(connection)
+    papers = papers_overview(connection)
     paper_id = _find_paper(papers, paper)
     info = papers[paper_id]
     cites, cited_by = citation_map(connection)
     analysis = info["analysis"] or {}
     return {"id": info["id"], "name": info["name"], "status": info["status"], "topics": info["topics"],
             "keywords": info["keywords"], "openalex": info["openalex"],
-            "pdf": _pdf_location(connection, paper_id)[1],
+            "pdf": pdf_location(connection, paper_id)[1],
             "cites": [papers[p]["name"] for p in cites.get(paper_id, ()) if p in papers],
             "cited_by": [papers[p]["name"] for p in cited_by.get(paper_id, ()) if p in papers],
             "analysis_status": analysis.get("analysis_status", "not analyzed"),
@@ -139,7 +117,7 @@ def papers_on_topic(connection: sqlite3.Connection, topic: str) -> dict[str, Any
     key = (topic or "").strip().casefold()
     if len(key) < 3:
         raise ValueError("give at least three letters of the topic name")
-    papers = _papers(connection)
+    papers = papers_overview(connection)
     found: dict[str, list[str]] = {}
     for info in papers.values():
         for name in info["topics"]:
@@ -151,7 +129,7 @@ def papers_on_topic(connection: sqlite3.Connection, topic: str) -> dict[str, Any
 def reading_order(connection: sqlite3.Connection) -> list[dict[str, Any]]:
     """The to-read papers in the suggested order, with the reason and the citation facts."""
     from vaurien_atlas.agents.reading_planner import latest_plan
-    papers = _papers(connection)
+    papers = papers_overview(connection)
     plan = latest_plan(connection)
     return [{"position": i, "name": papers[s["paper_id"]]["name"], "reason": s.get("reason"),
              "facts": s.get("facts", [])}

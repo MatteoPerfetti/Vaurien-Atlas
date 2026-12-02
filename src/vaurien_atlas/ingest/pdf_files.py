@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vaurien_atlas.outputs.obsidian_export import safe_filename
+from vaurien_atlas.core.filenames import safe_filename
 from vaurien_atlas.ingest.paper_metadata import display_name, get_metadata
 
 MAX_FILE_NAME_CHARS = 120

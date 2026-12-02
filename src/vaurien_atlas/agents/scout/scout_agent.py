@@ -226,18 +226,19 @@ class ScoutTools:
 
 def library_overview(connection: sqlite3.Connection) -> dict[str, dict]:
     """Short ID -> name, reading status, topics and research question of each library paper."""
-    from vaurien_atlas.outputs.obsidian_export import _first_claim, _latest_analysis, reading_group
+    from vaurien_atlas.core.paper import reading_group
+    from vaurien_atlas.review.library_view import first_claim, latest_analysis
     overview = {}
     for paper_id, status in connection.execute("""SELECT id, reading_status FROM papers p
             WHERE EXISTS (SELECT 1 FROM paper_sources s WHERE s.paper_id = p.id) ORDER BY id"""):
         topics = [row[0] for row in connection.execute("""SELECT t.name FROM relationships r JOIN topics t
             ON t.id = r.target WHERE r.paper_source = ? AND r.review_status = 'accepted' ORDER BY t.name""",
             (paper_id,))]
-        analysis = _latest_analysis(connection, paper_id)
+        analysis = latest_analysis(connection, paper_id)
         overview[paper_id[:SHORT_ID]] = {
             "paper_id": paper_id, "name": display_name(get_metadata(connection, paper_id)) or paper_id[:SHORT_ID],
             "status": "read" if reading_group(status) == "read" else "to read", "topics": topics,
-            "question": _first_claim(analysis, "research_question")}
+            "question": first_claim(analysis, "research_question")}
     return overview
 
 

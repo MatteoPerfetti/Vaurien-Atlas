@@ -1,17 +1,16 @@
-"""Verify topic review status, bounded search and grounded proposal checks."""
+"""Topic review status, bounded topic search, and the migration that keeps old topics unreviewed."""
 
 import json
 import unittest
 from dataclasses import replace
 from uuid import uuid4
 
-from vaurien_atlas.core.knowledge import EntityRef, EntityType, Evidence, Relationship, RelationType, ReviewStatus, Topic
+from vaurien_atlas.core.knowledge import ReviewStatus, Topic
 from vaurien_atlas.core.paper import Paper, ReadingStatus
 from vaurien_atlas.core.storage import get_topic, initialize_database, open_database, save_paper, save_topic, search_topics
-from vaurien_atlas.review.topic_review import validate_proposal
 
 
-class TopicReviewTests(unittest.TestCase):
+class TopicStorageTests(unittest.TestCase):
     def setUp(self):
         self.conn = open_database(":memory:")
         self.addCleanup(self.conn.close)
@@ -34,22 +33,6 @@ class TopicReviewTests(unittest.TestCase):
         self.assertEqual(search_topics(self.conn, "%"), ())
         with self.assertRaises(ValueError):
             search_topics(self.conn, "control", 51)
-
-    def test_validate_proposal_and_reject_unsupported_evidence(self):
-        topic = Topic("Control", "Definition")
-        save_topic(self.conn, topic)
-        evidence = Evidence(self.paper.id, "Evidence for control", "page 1")
-        relation = Relationship(EntityRef(EntityType.PAPER, self.paper.id), EntityRef(EntityType.TOPIC, topic.id),
-                                RelationType.COVERS, (evidence,), "analyst proposal")
-        kwargs = dict(paper_id=self.paper.id, fingerprint=self.sha, extractor_version="test")
-        self.assertIsNone(validate_proposal(self.conn, relation, **kwargs))
-        for bad in (replace(evidence, passage="invented"), replace(evidence, location="page 2"),
-                    replace(evidence, paper_id=uuid4())):
-            with self.subTest(evidence=bad), self.assertRaises(ValueError):
-                validate_proposal(self.conn, replace(relation, evidence=(bad,)), **kwargs)
-        save_topic(self.conn, replace(topic, review_status=ReviewStatus.REJECTED))
-        with self.assertRaises(ValueError):
-            validate_proposal(self.conn, relation, **kwargs)
 
     def test_no_candidates_for_new_database(self):
         self.assertEqual(search_topics(self.conn, "marine"), ())

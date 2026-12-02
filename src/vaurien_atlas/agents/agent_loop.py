@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
 from vaurien_atlas.integrations.claude_provider import refusal_error, request_settings, stream_message
-from vaurien_atlas.agents.metrics import estimate_cost
+from vaurien_atlas.integrations.pricing import estimate_cost
 
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 MAX_ARGUMENT_CHARS = 200

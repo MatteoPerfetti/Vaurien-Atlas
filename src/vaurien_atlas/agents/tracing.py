@@ -80,7 +80,7 @@ class AgentTracer:
         """
         from vaurien_atlas.agents.analyst.analyst import AnalysisValidationError
         from vaurien_atlas.integrations.claude_provider import ClaudeResponseError
-        from vaurien_atlas.agents.metrics import estimate_cost
+        from vaurien_atlas.integrations.pricing import estimate_cost
         label = type(exc).__name__
         if isinstance(exc, (ClaudeResponseError, AnalysisValidationError)):
             label = f"{label}: {exc}"

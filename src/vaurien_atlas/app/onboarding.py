@@ -122,7 +122,7 @@ def autostart(install: bool, run: Callable = subprocess.run) -> None:
 def status(settings: dict) -> list[tuple[bool, str]]:
     """(ok, message) for every part of a working setup."""
     from vaurien_atlas.core.storage import open_database
-    from vaurien_atlas.integrations.undermind import find_claude_cli
+    from vaurien_atlas.integrations.claude_code import find_claude_cli
     checks: list[tuple[bool, str]] = [(SETTINGS_FILE.exists(), f"settings file {SETTINGS_FILE.name}")]
     for key, label in (("read_papers", "read papers folder"), ("queued_papers", "papers-to-read folder"),
                        ("export_vault", "Obsidian vault")):
@@ -164,7 +164,7 @@ def mcp_install(run: Callable = subprocess.run, appdata: str | None = None) -> l
     left untouched. Returns what was done.
     """
     import json
-    from vaurien_atlas.integrations.undermind import find_claude_cli
+    from vaurien_atlas.integrations.claude_code import find_claude_cli
     python = str(REPOSITORY / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
     done = []
     cli = find_claude_cli()

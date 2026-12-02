@@ -23,10 +23,10 @@ from datetime import datetime, timezone
 from importlib.resources import files
 from typing import Any
 
-from vaurien_atlas.agents.analyst.analyst import _object
+from vaurien_atlas.core.schema import strict_object
 
 METADATA_VERSION = "paper_metadata_v1"
-SCHEMA = _object({"title": {"type": "string"}, "first_author_surname": {"type": "string"},
+SCHEMA = strict_object({"title": {"type": "string"}, "first_author_surname": {"type": "string"},
                   "year": {"type": "integer"}})
 MAX_CHARS_PER_PAGE = 12_000
 MAX_TITLE_CHARS = 300
@@ -131,7 +131,7 @@ def extract_missing(connection: sqlite3.Connection, client_factory, *, model: st
 
     Returns one report entry per paper attempted. The client is created only if needed.
     """
-    from vaurien_atlas.agents.metrics import estimate_cost
+    from vaurien_atlas.integrations.pricing import estimate_cost
 
     client = None
     report = []

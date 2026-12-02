@@ -146,7 +146,7 @@ def verify(data: Any, cv_text: str) -> tuple[dict[str, list], int]:
 def build_profile(connection: sqlite3.Connection, client_factory: Callable[[], Any], *, cv_path: str,
                   names: list[str], model: str, force: bool = False) -> dict[str, Any]:
     """Build and store the profile for this CV version; reuse the stored one if the CV is unchanged."""
-    from vaurien_atlas.agents.metrics import estimate_cost
+    from vaurien_atlas.integrations.pricing import estimate_cost
     text, sha = read_cv(cv_path)
     existing = latest_profile(connection)
     if existing and existing["cv_sha256"] == sha and not force:
